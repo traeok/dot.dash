@@ -3,14 +3,13 @@ import { TimeChart } from "../charts/TimeChart";
 import { PercentFigure } from "../components/Num";
 import { Tile } from "../components/Tile";
 import { percent, rangeLabel, rangeWords } from "../lib/format";
-import { firstAtOrAfter, summarize } from "../lib/series";
+import { firstAtOrAfter, percentCeiling, summarize } from "../lib/series";
 import type { VitalsProps } from "./types";
 
 export function CpuTile({ spec, machine, from, to, range, order }: VitalsProps) {
   const { sample, history } = machine;
   const stats = summarize(history.cpu, firstAtOrAfter(history.t, from));
-  // The axis tops out at the first of 25, 50, 75 or 100 that leaves the recent peak some air.
-  const ceiling = [25, 50, 75, 100].find((step) => stats.max <= step * 0.86) ?? 100;
+  const ceiling = percentCeiling(stats.max);
   return (
     <Tile spec={spec} label="CPU" skin="garnet" order={order}>
       <div className="tile-body">

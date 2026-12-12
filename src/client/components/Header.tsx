@@ -2,6 +2,7 @@ import { Lock, Moon, Sun } from "lucide-react";
 import { useEffect } from "react";
 import type { DashState } from "../../shared/types";
 import { rangeLabel } from "../lib/format";
+import { ALL_MACHINES } from "../lib/machines";
 import { containerStatus, machineStatus } from "../lib/status";
 import { selectMachine, setRange, toggleTheme, useStore } from "../store";
 import { Glyph } from "./Glyph";
@@ -26,7 +27,7 @@ export function Header({ dash, machineId }: { dash: DashState; machineId: string
   const connection = useStore((s) => s.connection);
   const ranges = RANGES.filter((ms) => ms <= dash.window);
 
-  // Number keys switch machines.
+  // Number keys switch machines, and 0 shows them all.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
@@ -36,8 +37,10 @@ export function Header({ dash, machineId }: { dash: DashState; machineId: string
         event.altKey
       )
         return;
+      if (dash.machines.length < 2) return;
       const machine = dash.machines[Number(event.key) - 1];
-      if (machine && dash.machines.length > 1) selectMachine(machine.id);
+      if (event.key === "0") selectMachine(ALL_MACHINES);
+      else if (machine) selectMachine(machine.id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -59,6 +62,14 @@ export function Header({ dash, machineId }: { dash: DashState; machineId: string
       {dash.machines.length > 1 && (
         <div className="order-last flex w-full min-w-0 sm:order-none sm:ml-2 sm:w-auto">
           <nav className="seg max-w-full overflow-x-auto" aria-label="Machines">
+            <button
+              type="button"
+              aria-pressed={machineId === ALL_MACHINES}
+              data-tip="Every machine · press 0"
+              onClick={() => selectMachine(ALL_MACHINES)}
+            >
+              All
+            </button>
             {dash.machines.map((machine, index) => {
               const status = machineStatus(machine);
               return (

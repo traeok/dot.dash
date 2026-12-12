@@ -20,7 +20,8 @@ only people on your tailnet can reach it.
   one-click open, restart, stop and start; click one for details and live logs
 - **Services** checked over HTTP or TCP on their own schedule, each with its
   recent history drawn as Morse: a dot for every answer, a dash for every miss
-- **More machines** in the same dashboard, each read from a dot.dash running there
+- **More machines** in the same dashboard, [side by side](docs/screenshot-machines.jpg)
+  or one at a time, each read from a dot.dash running there
 - **No database, no accounts, no telemetry.** One process, one optional YAML
   file, and history that lives in memory
 
@@ -230,6 +231,14 @@ container. Vitals, containers, logs and actions for `nas` then go through its
 dot.dash. The agent endpoints do not exist on a machine until a token is set
 there.
 
+With more than one machine, the dashboard opens on all of them side by side,
+with the containers that need attention listed under each. The charts share a
+scale, so the same height means the same load everywhere. Pick a machine in the
+header, or press its number, to see it in full; "All", or 0, goes back. The
+browser remembers which you were looking at.
+
+![Two machines side by side with the services next to them](docs/screenshot-machines.jpg)
+
 ### Environment
 
 | Variable              | Default                       | Meaning                                             |
@@ -303,5 +312,6 @@ and point `DOCKER_HOST` at it.
 
 On a desktop the tiles sit on a grid twelve columns wide and eight rows tall
 that fills the window exactly. Rearrange or resize them under `layout` in the
-config file; the example lists the default arrangement. When no services are
+config file; the example lists the default arrangement. This is the view of one
+machine; the view of all of them arranges itself. When no services are
 configured, their place is taken by a tile ranking the busiest containers.

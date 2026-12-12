@@ -7,6 +7,7 @@ import type {
   SeriesHistory,
   StreamEvent,
 } from "../shared/types";
+import { resolveView } from "./lib/machines";
 
 export type Connection = "connecting" | "live" | "lost";
 export type Theme = "dark" | "light";
@@ -20,6 +21,7 @@ export interface Toast {
 export interface Store {
   dash: DashState | null;
   connection: Connection;
+  /** The machine on screen, or ALL_MACHINES. */
   machineId: string | null;
   /** Width of the chart window in milliseconds. */
   range: number;
@@ -96,9 +98,7 @@ function apply(event: StreamEvent): void {
   switch (event.type) {
     case "init": {
       const ids = event.state.machines.map((m) => m.id);
-      const machineId =
-        store.machineId && ids.includes(store.machineId) ? store.machineId : (ids[0] ?? null);
-      set({ dash: event.state, machineId });
+      set({ dash: event.state, machineId: resolveView(ids, store.machineId) });
       break;
     }
     case "sys":
