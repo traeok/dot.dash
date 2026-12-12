@@ -8,6 +8,7 @@
     "dev": "bun run scripts/dev.ts",
     "dev:demo": "DOTDASH_DEMO=1 bun run scripts/dev.ts",
     "build": "vite build && bun build src/server/index.ts --target=bun --outfile=dist/server.js",
+    "build:mac": "vite build && bun build --compile src/server/index.ts --asset dist/client --outfile dist/dotdash",
     "start": "NODE_ENV=production bun dist/server.js",
     "start:demo": "DOTDASH_DEMO=1 NODE_ENV=production bun dist/server.js",
     "typecheck": "tsc --noEmit",

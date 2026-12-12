@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join, normalize, sep } from "node:path";
 
 const TYPES: Record<string, string> = {
@@ -66,8 +67,8 @@ export class StaticFiles {
     if (known) return known;
     const file = Bun.file(path);
     if (!(await file.exists())) return null;
-    const stat = await file.stat();
-    if (!stat.isFile()) return null;
+    // Not file.stat(), which has nothing to say about files embedded in the macOS build.
+    if (!(await stat(path)).isFile()) return null;
     const type = TYPES[extension(path)] ?? "application/octet-stream";
     const body = new Uint8Array(await file.arrayBuffer());
     const gzip =

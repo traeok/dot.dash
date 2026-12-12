@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs dot.dash from login. A LaunchAgent rather than a daemon, because the
+  Docker engines for macOS run per user and keep their sockets in the home folder.
+  launchd does not expand ~, so replace __HOME__ first (see README, "On a Mac").
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.dotdash</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/dotdash</string>
+  </array>
+  <!-- A .env file here is read at startup; keep DOTDASH_AGENT_TOKEN in it. -->
+  <key>WorkingDirectory</key>
+  <string>__HOME__/.config/dotdash</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>DOTDASH_HOST</key>
+    <string>127.0.0.1</string>
+    <key>DOTDASH_CONFIG</key>
+    <string>__HOME__/.config/dotdash/dotdash.yaml</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/dotdash/dotdash.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/dotdash/dotdash.log</string>
+</dict>
+</plist>

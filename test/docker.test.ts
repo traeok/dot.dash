@@ -2,7 +2,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DockerClient, DockerError, LogDemuxer, parseLogLine } from "../src/server/docker";
+import {
+  DockerClient,
+  DockerError,
+  findDockerSocket,
+  LogDemuxer,
+  parseLogLine,
+} from "../src/server/docker";
 import type { LogLine } from "../src/shared/types";
 
 /** One frame of Docker's multiplexed log stream. */
@@ -183,8 +189,35 @@ describe("DockerClient against a stand-in Engine API", () => {
     expect(error.message).toMatch(/No Docker socket|not accepting|Could not reach/);
   });
 
+  test("an address given as a function is looked up again for every request", async () => {
+    let path = join(dir, "absent.sock");
+    const late = new DockerClient(() => path);
+    expect(await late.version().catch((e) => e)).toBeInstanceOf(DockerError);
+    path = socket;
+    expect(await late.version()).toBe("29.1.2");
+  });
+
   test("an address it cannot use is refused up front", () => {
     expect(() => new DockerClient("ssh://host")).toThrow(DockerError);
     expect(() => new DockerClient("tcp://127.0.0.1:2375")).not.toThrow();
+  });
+});
+
+describe("findDockerSocket", () => {
+  const orbstack = "/Users/me/.orbstack/run/docker.sock";
+  const find = (platform: NodeJS.Platform, ...present: string[]) =>
+    findDockerSocket(platform, "/Users/me", (path) => present.includes(path));
+
+  test("prefers the usual path wherever it exists", () => {
+    expect(find("darwin", "/var/run/docker.sock", orbstack)).toBe("/var/run/docker.sock");
+  });
+
+  test("on a Mac, looks in the home folder next", () => {
+    expect(find("darwin", orbstack)).toBe(orbstack);
+    expect(find("linux", orbstack)).toBe("/var/run/docker.sock");
+  });
+
+  test("names the usual path when there is no socket at all", () => {
+    expect(find("darwin")).toBe("/var/run/docker.sock");
   });
 });

@@ -5,6 +5,9 @@
 #   sudo tailscale serve --bg 7070
 #
 # The second command publishes it at https://<machine>.<tailnet>.ts.net
+#
+# This file is for Linux. On a Mac, containers run inside a Linux VM and would
+# report the VM's vitals, not the Mac's: see README, "On a Mac".
 
 services:
   dotdash:
