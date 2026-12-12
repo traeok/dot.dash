@@ -9,8 +9,9 @@ import type {
 } from "../shared/types";
 import type { Config, Env, MachineConfig } from "./config";
 import { ContainerCollector, detectSelfId } from "./containers";
-import { DockerClient, DockerError } from "./docker";
-import { SystemReader } from "./system";
+import { DockerClient, DockerError, findDockerSocket } from "./docker";
+import { LinuxSystemReader, type VitalsReader } from "./system";
+import { DarwinSystemReader } from "./system-darwin";
 import { errorMessage, every, log } from "./util";
 
 export type SourceEvent =
@@ -41,9 +42,15 @@ export interface AgentState {
   containers: ContainerInfo[];
 }
 
-/** The machine this process runs on: /proc for vitals, the Docker socket for containers. */
+function createSystemReader(root: string, mounts?: string[]): VitalsReader {
+  return process.platform === "darwin"
+    ? new DarwinSystemReader(mounts)
+    : new LinuxSystemReader(root, mounts);
+}
+
+/** The machine this process runs on: the OS for vitals, the Docker socket for containers. */
 export class LocalSource implements MachineSource {
-  private readonly system: SystemReader;
+  private readonly system: VitalsReader;
   private readonly docker: DockerClient;
   private collector: ContainerCollector | null = null;
   private stops: (() => void)[] = [];
@@ -60,8 +67,8 @@ export class LocalSource implements MachineSource {
     private readonly config: Config,
     env: Env,
   ) {
-    this.system = new SystemReader(env.hostRoot, machine.mounts);
-    this.docker = new DockerClient(env.dockerHost);
+    this.system = createSystemReader(env.hostRoot, machine.mounts);
+    this.docker = new DockerClient(env.dockerHost ?? findDockerSocket);
   }
 
   start(emit: (event: SourceEvent) => void): void {
@@ -86,6 +93,7 @@ export class LocalSource implements MachineSource {
   stop(): void {
     for (const stop of this.stops) stop();
     this.stops = [];
+    this.system.stop();
   }
 
   private async refreshInfo(): Promise<void> {

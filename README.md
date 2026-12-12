@@ -14,8 +14,8 @@ lives at that machine's own address, `https://server.your-tailnet.ts.net`, and
 only people on your tailnet can reach it.
 
 - **Vitals** for CPU (with per-core load and temperature), memory, network and
-  disks, read straight from `/proc` and `/sys` every two seconds and kept for an
-  hour, with a crosshair on every chart
+  disks, read straight from the system every two seconds and kept for an hour,
+  with a crosshair on every chart
 - **Containers** with state, health, CPU and memory, a sparkline each, and
   one-click open, restart, stop and start; click one for details and live logs
 - **Services** checked over HTTP or TCP on their own schedule, each with its
@@ -56,6 +56,75 @@ bun install && bun run build && bun run start:demo
 ```
 
 This runs the whole interface on made-up machines and containers.
+
+## On a Mac
+
+Containers on a Mac run inside a Linux virtual machine, so a dot.dash in Docker
+reports that machine's CPU, memory and network rather than the Mac's. Run it
+natively instead. It finds the socket of Docker Desktop, OrbStack or Colima by
+itself.
+
+With [Bun](https://bun.sh) installed, build a single executable and have launchd
+keep it running from login:
+
+```bash
+bun install && bun run build:mac
+
+mkdir -p ~/.local/bin ~/.config/dotdash ~/Library/Logs/dotdash ~/Library/LaunchAgents
+cp dist/dotdash ~/.local/bin/
+sed "s|__HOME__|$HOME|g" contrib/macos/dev.dotdash.plist > ~/Library/LaunchAgents/dev.dotdash.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dotdash.plist
+launchctl kickstart gui/$(id -u)/dev.dotdash
+```
+
+The dashboard is now on `http://127.0.0.1:7070`, and `tailscale serve --bg 7070`
+publishes it as it does on Linux. Its configuration goes in
+`~/.config/dotdash/dotdash.yaml`, environment variables in `~/.config/dotdash/.env`,
+and its log is in `~/Library/Logs/dotdash`. After changing `.env` or the
+executable, restart it with `launchctl kickstart -k gui/$(id -u)/dev.dotdash`. To
+remove it, run `launchctl bootout gui/$(id -u)/dev.dotdash` and delete the files.
+
+Memory in use is counted the way Activity Monitor counts it. macOS has no public
+way to read the CPU temperature, so it is shown only when
+[macmon](https://github.com/vladkens/macmon) is installed (`brew install macmon`).
+A container's memory limit is that of the virtual machine unless it has its own.
+
+### Keeping the dashboard in Docker
+
+The native dot.dash can also be the agent that a dashboard in a container reads.
+Give it a token and restart it:
+
+```bash
+(umask 077; echo "DOTDASH_AGENT_TOKEN=$(openssl rand -hex 32)" >> ~/.config/dotdash/.env)
+launchctl kickstart -k gui/$(id -u)/dev.dotdash
+```
+
+Put the same token in the dashboard's `.env` as `MAC_AGENT_TOKEN`, and point its
+`config/dotdash.yaml` at the Mac:
+
+```yaml
+machines:
+  - id: mac
+    url: http://host.docker.internal:7070
+    token: ${MAC_AGENT_TOKEN}
+```
+
+Then run it with this in place of `compose.yaml`. It needs neither the Docker
+socket nor the host's files, because the agent supplies the containers too:
+
+```yaml
+services:
+  dotdash:
+    build: .
+    env_file: .env
+    ports:
+      - 127.0.0.1:7071:7070
+    volumes:
+      - ./config:/config
+```
+
+The dashboard is on `http://127.0.0.1:7071`. Seen through the agent, its own
+container is like any other, so stopping it from there takes the dashboard down.
 
 ## Configuration
 
@@ -199,12 +268,12 @@ socket.
 
 A single [Bun](https://bun.sh) process serves the API and the built interface.
 
-| Part      | Made with                                                                                                      |
-| --------- | -------------------------------------------------------------------------------------------------------------- |
-| Server    | Bun, [Hono](https://hono.dev), [Zod](https://zod.dev); `/proc`, `/sys` and the Docker Engine API read directly |
-| Interface | React, [visx](https://airbnb.io/visx) for the charts, Tailwind CSS, Vite                                       |
-| Live data | One server-sent event stream: a snapshot, then small updates                                                   |
-| Tooling   | TypeScript, Biome, `bun test`                                                                                  |
+| Part      | Made with                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Server    | Bun, [Hono](https://hono.dev), [Zod](https://zod.dev); `/proc`, `/sys` and the Docker Engine API read directly, system tools on macOS |
+| Interface | React, [visx](https://airbnb.io/visx) for the charts, Tailwind CSS, Vite                                                              |
+| Live data | One server-sent event stream: a snapshot, then small updates                                                                          |
+| Tooling   | TypeScript, Biome, `bun test`                                                                                                         |
 
 ```
 src/server    reading the machine, Docker, service checks, the HTTP API

@@ -3,8 +3,17 @@ import { readdir, readFile, statfs } from "node:fs/promises";
 import { arch, hostname, release } from "node:os";
 import type { FsUsage, MachineInfo, SystemSample } from "../shared/types";
 
+/** Reads one machine's vitals. There is one implementation per operating system. */
+export interface VitalsReader {
+  info(): Promise<Omit<MachineInfo, "docker">>;
+  sample(): Promise<SystemSample>;
+  filesystems(): Promise<FsUsage[]>;
+  /** Lets go of anything kept running between samples. */
+  stop(): void;
+}
+
 /**
- * Reads machine vitals straight from /proc and /sys. Inside a container the
+ * On Linux, vitals come straight from /proc and /sys. Inside a container the
  * host's root is expected at `root` (see DOTDASH_HOST_ROOT); on bare metal
  * `root` is empty and the paths are the usual ones.
  */
@@ -154,7 +163,7 @@ async function readOr(path: string, fallback: string): Promise<string> {
   }
 }
 
-export class SystemReader {
+export class LinuxSystemReader implements VitalsReader {
   private prevCpu: { all: CpuTimes; cores: CpuTimes[] } | null = null;
   private prevNet: { rx: number; tx: number; at: number } | null = null;
   private prevDisk: { read: number; write: number; at: number } | null = null;
@@ -166,6 +175,8 @@ export class SystemReader {
     private readonly root = "",
     private readonly mounts?: string[],
   ) {}
+
+  stop(): void {}
 
   /** Path inside the host root, falling back to the plain path if the root lacks it. */
   private path(p: string): string {
@@ -329,26 +340,36 @@ export class SystemReader {
       const wanted = new Set(this.mounts);
       entries = entries.filter((entry) => wanted.has(entry.mount));
     }
-    const usage = await Promise.all(
-      entries.map(async (entry): Promise<FsUsage | null> => {
-        try {
-          const s = await statfs(this.root + entry.mount);
-          const total = s.blocks * s.bsize;
-          if (total <= 0) return null;
-          return {
-            ...entry,
-            total,
-            used: (s.blocks - s.bfree) * s.bsize,
-            avail: s.bavail * s.bsize,
-          };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    return usage
-      .filter((u): u is FsUsage => u !== null)
-      .sort((a, b) => (a.mount === "/" ? -1 : b.mount === "/" ? 1 : b.total - a.total))
-      .slice(0, 8);
+    return measureUsage(entries, (entry) => this.root + entry.mount);
   }
+}
+
+/** Measures each mount, the root first and then the largest, leaving out any that cannot be read. */
+export async function measureUsage(
+  entries: MountEntry[],
+  pathOf: (entry: MountEntry) => string,
+): Promise<FsUsage[]> {
+  const usage = await Promise.all(
+    entries.map(async (entry): Promise<FsUsage | null> => {
+      try {
+        const s = await statfs(pathOf(entry));
+        const total = s.blocks * s.bsize;
+        if (total <= 0) return null;
+        return {
+          device: entry.device,
+          mount: entry.mount,
+          type: entry.type,
+          total,
+          used: (s.blocks - s.bfree) * s.bsize,
+          avail: s.bavail * s.bsize,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return usage
+    .filter((u): u is FsUsage => u !== null)
+    .sort((a, b) => (a.mount === "/" ? -1 : b.mount === "/" ? 1 : b.total - a.total))
+    .slice(0, 8);
 }

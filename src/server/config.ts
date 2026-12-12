@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { TileSpec } from "../shared/types";
 import { parseDuration, slugify } from "./util";
@@ -12,7 +12,8 @@ export interface Env {
   configPath: string;
   /** Where the host's root filesystem is mounted, or "" when running on the host itself. */
   hostRoot: string;
-  dockerHost: string;
+  /** Null when DOCKER_HOST is unset, which means looking for the socket where engines put it. */
+  dockerHost: string | null;
   /** Enables the `/api/agent` endpoints another dot.dash can read this machine through. */
   agentToken: string | null;
   demo: boolean;
@@ -28,12 +29,18 @@ export function readEnv(env: Record<string, string | undefined> = process.env): 
     port: Number(env.DOTDASH_PORT ?? 7070),
     configPath: resolve(env.DOTDASH_CONFIG ?? "config/dotdash.yaml"),
     hostRoot: (env.DOTDASH_HOST_ROOT ?? "").replace(/\/+$/, ""),
-    dockerHost: env.DOCKER_HOST ?? "unix:///var/run/docker.sock",
+    dockerHost: env.DOCKER_HOST?.trim() || null,
     agentToken: env.DOTDASH_AGENT_TOKEN?.trim() || null,
     demo: truthy(env.DOTDASH_DEMO),
-    staticDir: resolve(env.DOTDASH_STATIC ?? "dist/client"),
+    staticDir: resolve(env.DOTDASH_STATIC ?? defaultStaticDir()),
     trustProxy: truthy(env.DOTDASH_TRUST_PROXY),
   };
+}
+
+/** The interface sits beside the bundled server, and inside the single-file macOS build. */
+function defaultStaticDir(): string {
+  const bundled = join(import.meta.dir, "client");
+  return existsSync(bundled) ? bundled : "dist/client";
 }
 
 const duration = (fallback: string, min: number, max: number) =>

@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ContainerAction, LogLine } from "../shared/types";
 
 /**
@@ -125,23 +128,52 @@ export class LogDemuxer {
   }
 }
 
-export class DockerClient {
-  private readonly base: string;
-  private readonly unix: string | undefined;
+interface Endpoint {
+  base: string;
+  unix?: string;
+}
 
-  constructor(host: string) {
-    if (host.startsWith("unix://")) {
-      this.unix = host.slice("unix://".length);
-      this.base = "http://docker";
-    } else if (host.startsWith("tcp://")) {
-      this.base = `http://${host.slice("tcp://".length)}`;
-    } else if (/^https?:\/\//.test(host)) {
-      this.base = host.replace(/\/+$/, "");
-    } else if (host.startsWith("/")) {
-      this.unix = host;
-      this.base = "http://docker";
+function parseHost(host: string): Endpoint {
+  if (host.startsWith("unix://")) {
+    return { base: "http://docker", unix: host.slice("unix://".length) };
+  }
+  if (host.startsWith("/")) return { base: "http://docker", unix: host };
+  if (host.startsWith("tcp://")) return { base: `http://${host.slice("tcp://".length)}` };
+  if (/^https?:\/\//.test(host)) return { base: host.replace(/\/+$/, "") };
+  throw new DockerError(`Unsupported DOCKER_HOST "${host}"`);
+}
+
+const DEFAULT_SOCKET = "/var/run/docker.sock";
+/** Docker Desktop, OrbStack and Colima keep their sockets in the home folder. */
+const MAC_SOCKETS = [
+  ".docker/run/docker.sock",
+  ".orbstack/run/docker.sock",
+  ".colima/default/docker.sock",
+];
+
+/**
+ * The socket to use when DOCKER_HOST is unset. On a Mac the engine may start
+ * after dot.dash does, so this is asked again for every request.
+ */
+export function findDockerSocket(
+  platform: NodeJS.Platform = process.platform,
+  home = homedir(),
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (platform !== "darwin" || exists(DEFAULT_SOCKET)) return DEFAULT_SOCKET;
+  return MAC_SOCKETS.map((path) => join(home, path)).find(exists) ?? DEFAULT_SOCKET;
+}
+
+export class DockerClient {
+  private readonly endpoint: () => Endpoint;
+
+  /** Takes an address, or a function that is asked for one before every request. */
+  constructor(host: string | (() => string)) {
+    if (typeof host === "function") {
+      this.endpoint = () => parseHost(host());
     } else {
-      throw new DockerError(`Unsupported DOCKER_HOST "${host}"`);
+      const fixed = parseHost(host);
+      this.endpoint = () => fixed;
     }
   }
 
@@ -151,15 +183,16 @@ export class DockerClient {
   ): Promise<Response> {
     const signals = [init.signal, init.timeout ? AbortSignal.timeout(init.timeout) : undefined];
     const signal = AbortSignal.any(signals.filter((s): s is AbortSignal => s !== undefined));
+    const { base, unix } = this.endpoint();
     let response: Response;
     try {
-      response = await fetch(this.base + path, {
+      response = await fetch(base + path, {
         method: init.method ?? "GET",
         signal,
-        ...(this.unix ? { unix: this.unix } : {}),
+        ...(unix ? { unix } : {}),
       });
     } catch (error) {
-      throw new DockerError(describeFailure(error, this.unix));
+      throw new DockerError(describeFailure(error, unix));
     }
     if (response.status >= 400) {
       let message = response.statusText;
@@ -233,7 +266,8 @@ export class DockerClient {
       const rest = demux.flush();
       if (rest.length > 0) yield rest;
     } catch (error) {
-      if (!options.signal?.aborted) throw new DockerError(describeFailure(error, this.unix));
+      if (!options.signal?.aborted)
+        throw new DockerError(describeFailure(error, this.endpoint().unix));
     } finally {
       reader.cancel().catch(() => {});
     }
