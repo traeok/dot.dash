@@ -1,0 +1,833 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --color-page: var(--page);
+  --color-tile: var(--tile);
+  --color-raised: var(--raised);
+  --color-raised-2: var(--raised-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-track: var(--track);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+
+  --ease-dash: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-duration: 160ms;
+}
+
+/* ── Tokens ─────────────────────────────────────────────────────────────────
+   One ink-tinted neutral ramp per theme. Colour lives in the vitals tiles and
+   the status marks; everything else stays on this ramp. */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0c0f;
+  --tile: #15161a;
+  --raised: #1d1f24;
+  --raised-2: #26282e;
+  --ink: #eef0f3;
+  --ink-2: #a6abb6;
+  --ink-3: #828895;
+  --line: rgb(238 240 243 / 0.08);
+  --track: rgb(238 240 243 / 0.1);
+  --good: #4cc38a;
+  --warn: #f0b23e;
+  --bad: #ee5d62;
+  --ring: var(--tile);
+  --float: #26282e;
+  --float-ink: #eef0f3;
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #f1f2f5;
+  --tile: #ffffff;
+  --raised: #f3f4f7;
+  --raised-2: #e8eaef;
+  --ink: #15171c;
+  --ink-2: #4c5361;
+  --ink-3: #666d7a;
+  --line: rgb(21 23 28 / 0.08);
+  --track: rgb(21 23 28 / 0.09);
+  --good: #1c9a58;
+  --warn: #c47f08;
+  --bad: #d93f44;
+  --float: #1d1f24;
+  --float-ink: #eef0f3;
+  --shadow-float: 0 12px 32px rgb(21 23 28 / 0.14);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--track) transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  button,
+  a,
+  input {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--ink) 22%, transparent);
+  }
+}
+
+/* ── Shell and grid ─────────────────────────────────────────────────────────
+   Desktop: a 12 by 8 grid that fills the viewport exactly, so nothing scrolls
+   but the lists inside tiles. Smaller screens fall back to fixed-height rows
+   and let the page scroll. */
+
+.shell {
+  --gap: 12px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--gap);
+  height: 100dvh;
+  padding: var(--gap);
+  padding-top: max(8px, env(safe-area-inset-top));
+  padding-left: max(var(--gap), env(safe-area-inset-left));
+  padding-right: max(var(--gap), env(safe-area-inset-right));
+  padding-bottom: max(var(--gap), env(safe-area-inset-bottom));
+}
+
+.grid-tiles {
+  display: grid;
+  gap: var(--gap);
+  min-height: 0;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-rows: repeat(8, minmax(0, 1fr));
+}
+
+.tile {
+  --pad: 20px;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 24px;
+  background: var(--tile);
+  box-shadow: inset 0 0 0 1px var(--line);
+  container-type: size;
+  grid-column: var(--col, auto) / span var(--w);
+  grid-row: var(--row, auto) / span var(--h);
+}
+
+.tile-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: var(--pad);
+}
+
+/* Lets a chart run to the left, right and bottom edges of its tile. */
+.bleed {
+  margin: 0 calc(var(--pad) * -1) calc(var(--pad) * -1);
+}
+
+@container (max-width: 260px) {
+  .tile-body {
+    --pad: 16px;
+    padding: 16px;
+  }
+}
+
+@media (max-width: 1179px), (max-height: 699px) {
+  .shell {
+    height: auto;
+    min-height: 100dvh;
+  }
+
+  .grid-tiles {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-rows: minmax(100px, auto);
+    grid-auto-flow: dense;
+  }
+
+  .tile {
+    grid-column: span var(--mw);
+    grid-row: span var(--mh);
+  }
+
+  /* Once the page itself scrolls, lists grow with their content rather than scroll inside it. */
+  .tile-grow {
+    grid-row: auto;
+    container-type: inline-size;
+  }
+
+  .tile-grow .tile-body {
+    height: auto;
+  }
+
+  .tile-grow .scroll-y {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 719px) {
+  .shell {
+    --gap: 10px;
+  }
+
+  .grid-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(96px, auto);
+  }
+
+  .tile {
+    border-radius: 20px;
+    grid-column: span var(--sw);
+    grid-row: span var(--sh);
+  }
+
+  .tile-grow {
+    grid-row: auto;
+  }
+}
+
+/* ── Vitals skins ───────────────────────────────────────────────────────────
+   Each skin is a tonal shift inside one hue family, deep enough that white
+   text and tone-on-tone charts stay readable across the whole tile. */
+
+.skin {
+  --ink: #ffffff;
+  --ink-2: rgb(255 255 255 / 0.88);
+  --ink-3: rgb(255 255 255 / 0.76);
+  --line: rgb(255 255 255 / 0.14);
+  --track: rgb(255 255 255 / 0.14);
+  --ring: var(--g2);
+  color: var(--ink);
+  background: linear-gradient(152deg in oklch, var(--g1), var(--g2));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+}
+
+.skin-garnet {
+  --g1: oklch(0.5 0.17 8);
+  --g2: oklch(0.36 0.13 350);
+}
+
+.skin-lagoon {
+  --g1: oklch(0.5 0.092 192);
+  --g2: oklch(0.37 0.075 225);
+}
+
+.skin-cobalt {
+  --g1: oklch(0.47 0.165 262);
+  --g2: oklch(0.33 0.13 275);
+}
+
+.skin-brass {
+  --g1: oklch(0.545 0.118 68);
+  --g2: oklch(0.42 0.1 48);
+}
+
+/* ── Type ───────────────────────────────────────────────────────────────── */
+
+.tile-title {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.figure {
+  font-size: clamp(36px, 17cqh, 64px);
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.figure-unit {
+  margin-left: 0.08em;
+  font-size: 0.46em;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-2);
+}
+
+.meta {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Charts ─────────────────────────────────────────────────────────────── */
+
+.chart {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  outline-offset: -2px;
+}
+
+.chart svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.chart-tick {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  fill: var(--ink-3);
+}
+
+.chart-tip {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--float);
+  color: var(--float-ink);
+  box-shadow: var(--shadow-float);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* ── Status marks: a dot means up, a dash means down ────────────────────── */
+
+.glyph {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-3);
+}
+
+.glyph::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: currentColor;
+}
+
+.glyph-dot::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.glyph-dash::before {
+  width: 12px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.glyph-ring::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+.glyph-busy::before {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: transparent;
+  border: 2px solid var(--track);
+  border-top-color: currentColor;
+  animation: spin 700ms linear infinite;
+}
+
+.tone-good {
+  color: var(--good);
+}
+
+.tone-warn {
+  color: var(--warn);
+}
+
+.tone-bad {
+  color: var(--bad);
+}
+
+.tone-idle {
+  color: var(--ink-3);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Controls ───────────────────────────────────────────────────────────── */
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  transition:
+    background-color 160ms var(--ease-dash),
+    color 160ms var(--ease-dash),
+    transform 120ms var(--ease-dash);
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--raised-2);
+  color: var(--ink);
+}
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  transition:
+    background-color 160ms var(--ease-dash),
+    transform 120ms var(--ease-dash);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--raised-2);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--page);
+  box-shadow: none;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--ink) 88%, var(--page));
+}
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.seg button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+  transition:
+    background-color 160ms var(--ease-dash),
+    color 160ms var(--ease-dash);
+}
+
+.seg button:hover {
+  color: var(--ink);
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--raised-2);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The one floating label, placed by components/Tips.tsx over whatever carries a data-tip. */
+.tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--float);
+  color: var(--float-ink);
+  box-shadow: var(--shadow-float);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms var(--ease-dash);
+}
+
+.tip[data-show] {
+  opacity: 1;
+}
+
+/* ── Container cards ────────────────────────────────────────────────────── */
+
+.card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 60px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--raised);
+  text-align: left;
+  transition: background-color 160ms var(--ease-dash);
+}
+
+.card-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.card-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px 0 28px;
+  border-radius: 0 12px 12px 0;
+  background: linear-gradient(to right, transparent, var(--raised-2) 24px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-dash);
+}
+
+@media (hover: hover) {
+  .card:hover {
+    background: var(--raised-2);
+  }
+
+  .card:hover .card-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.card:focus-within .card-actions {
+  opacity: 1;
+  pointer-events: auto;
+  background: linear-gradient(to right, transparent, var(--raised) 24px);
+}
+
+.card:hover:focus-within .card-actions {
+  background: linear-gradient(to right, transparent, var(--raised-2) 24px);
+}
+
+.card-actions .icon-btn:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--ink) 10%, transparent);
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  transition: background-color 160ms var(--ease-dash);
+}
+
+@media (hover: hover) {
+  a.row:hover {
+    background: var(--raised);
+  }
+}
+
+/* ── Morse strip: one mark per check, dots for answers and dashes for misses ── */
+
+.morse {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 40px;
+  height: 12px;
+  overflow: hidden;
+  color: var(--ink-3);
+}
+
+.morse i {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.morse i[data-miss] {
+  width: 9px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bad);
+  opacity: 1;
+}
+
+/* ── Sheet ──────────────────────────────────────────────────────────────── */
+
+.sheet {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(560px, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--tile);
+  color: var(--ink);
+  box-shadow:
+    inset 1px 0 0 var(--line),
+    var(--shadow-float);
+  translate: 24px 0;
+  opacity: 0;
+  transition:
+    translate 320ms var(--ease-dash),
+    opacity 320ms var(--ease-dash),
+    overlay 320ms allow-discrete,
+    display 320ms allow-discrete;
+}
+
+.sheet[open] {
+  translate: 0 0;
+  opacity: 1;
+}
+
+@starting-style {
+  .sheet[open] {
+    translate: 24px 0;
+    opacity: 0;
+  }
+}
+
+.sheet::backdrop {
+  background: rgb(0 0 0 / 0);
+  transition:
+    background-color 320ms var(--ease-dash),
+    overlay 320ms allow-discrete,
+    display 320ms allow-discrete;
+}
+
+.sheet[open]::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+@starting-style {
+  .sheet[open]::backdrop {
+    background: rgb(0 0 0 / 0);
+  }
+}
+
+@media (max-width: 719px) {
+  .sheet {
+    inset: auto 0 0 0;
+    width: 100vw;
+    height: 92dvh;
+    border-radius: 20px 20px 0 0;
+    translate: 0 24px;
+  }
+
+  @starting-style {
+    .sheet[open] {
+      translate: 0 24px;
+    }
+  }
+}
+
+.logs {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-line[data-stream="stderr"] {
+  box-shadow: inset 2px 0 0 var(--bad);
+  background: color-mix(in oklch, var(--bad) 7%, transparent);
+}
+
+/* ── Toasts ─────────────────────────────────────────────────────────────── */
+
+.toasts {
+  position: fixed;
+  z-index: 50;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--float);
+  color: var(--float-ink);
+  box-shadow: var(--shadow-float);
+  font-size: 13px;
+  line-height: 20px;
+  animation: rise 320ms var(--ease-dash);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.enter {
+  animation: rise 420ms var(--ease-dash) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion has to win over every component rule */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion has to win over every component rule */
+    transition-duration: 0.01ms !important;
+  }
+
+  /* The one animation that carries meaning, something in progress, keeps turning slowly. */
+  .glyph-busy::before {
+    /* biome-ignore lint/complexity/noImportantStyles: has to outrank the reset above */
+    animation-duration: 1.4s !important;
+  }
+}
+
+/* ── Avatars ────────────────────────────────────────────────────────────── */
+
+.avatar {
+  background: oklch(0.3 0.035 var(--h));
+  color: oklch(0.88 0.05 var(--h));
+  letter-spacing: 0;
+}
+
+:root[data-theme="light"] .avatar {
+  background: oklch(0.93 0.03 var(--h));
+  color: oklch(0.4 0.08 var(--h));
+}
+
+/* Extras that drop out when a tile is too short to afford them. */
+@container (max-height: 149px) {
+  .when-tall {
+    display: none;
+  }
+}
+
+@container (max-height: 229px) {
+  .when-roomy {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .hide-narrow {
+    display: none;
+  }
+}
+
+@container (max-width: 300px) {
+  .hide-tight {
+    display: none;
+  }
+}
+
+.figure-sm {
+  font-size: clamp(26px, 11cqh, 40px);
+  letter-spacing: -0.02em;
+}

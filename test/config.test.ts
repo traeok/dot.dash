@@ -1,0 +1,115 @@
+import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { ConfigError, parseConfig, readEnv } from "../src/server/config";
+
+const parse = (source: string, env: Record<string, string | undefined> = {}) =>
+  parseConfig(source, "/config", env);
+
+describe("parseConfig", () => {
+  test("an empty file gives one local machine and the defaults", () => {
+    const config = parse("");
+    expect(config.title).toBe("dot.dash");
+    expect(config.machines).toEqual([{ id: "local" }]);
+    expect(config.sample).toEqual({ interval: 2000, history: 3_600_000 });
+    expect(config.containers).toEqual({ hide: [], portLinks: true, overrides: {} });
+    expect(config.actions).toEqual({ enabled: true, allow: [] });
+    expect(config.services).toEqual([]);
+    expect(config.layout).toBeNull();
+  });
+
+  test("the example file is valid", async () => {
+    const example = await readFile(join(import.meta.dir, "../config/dotdash.example.yaml"), "utf8");
+    const config = parse(example);
+    expect(config.machines).toHaveLength(1);
+  });
+
+  test("the commented examples in the example file are valid once uncommented", async () => {
+    const example = await readFile(join(import.meta.dir, "../config/dotdash.example.yaml"), "utf8");
+    const services = /^services: \[\]\n((?:#.*\n)+)/m.exec(example)?.[1] ?? "";
+    const layout = /^# layout:\n((?:#.*\n)+)/m.exec(example)?.[1] ?? "";
+    const uncomment = (block: string) => block.replace(/^# ?/gm, "");
+    const config = parse(`services:\n${uncomment(services)}\nlayout:\n${uncomment(layout)}`);
+    expect(config.services.map((s) => s.name)).toEqual([
+      "Jellyfin",
+      "Home Assistant",
+      "Router",
+      "NAS shares",
+    ]);
+    expect(config.services[2]).toMatchObject({ insecure: true, interval: 60_000, method: "HEAD" });
+    expect(config.layout).toHaveLength(7);
+  });
+
+  test("durations accept units and are kept within bounds", () => {
+    const config = parse("sample:\n  interval: 500ms\n  history: 30m\n");
+    expect(config.sample).toEqual({ interval: 1000, history: 1_800_000 });
+    expect(() => parse("sample:\n  interval: soon\n")).toThrow(ConfigError);
+  });
+
+  test("placeholders are filled from the environment, and a missing one is named", () => {
+    const source = [
+      "machines:",
+      "  - id: local",
+      "  - id: nas",
+      "    url: https://nas.example",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: this is the config file's own placeholder syntax
+      "    token: ${NAS_TOKEN}",
+    ].join("\n");
+    expect(parse(source, { NAS_TOKEN: "s3cret" }).machines[1]?.token).toBe("s3cret");
+    expect(() => parse(source)).toThrow("NAS_TOKEN");
+  });
+
+  test("unknown keys are refused rather than ignored", () => {
+    expect(() => parse("titel: oops\n")).toThrow(ConfigError);
+    expect(() => parse("containers:\n  portlinks: false\n")).toThrow(ConfigError);
+  });
+
+  test("machines need distinct ids and at most one of them is local", () => {
+    expect(() => parse("machines:\n  - id: a\n  - id: a\n    url: https://a.example\n")).toThrow(
+      "used twice",
+    );
+    expect(() => parse("machines:\n  - id: a\n  - id: b\n")).toThrow("Only one machine");
+  });
+
+  test("a service needs something to check, and same-named services get distinct ids", () => {
+    expect(() => parse("services:\n  - name: Nothing\n")).toThrow(ConfigError);
+    const config = parse(
+      "services:\n  - name: Web\n    url: https://a.example\n  - name: Web\n    tcp: a.example:443\n",
+    );
+    expect(config.services.map((s) => s.id)).toEqual(["web", "web-2"]);
+  });
+
+  test("allowed logins are compared in lower case", () => {
+    expect(parse("actions:\n  allow: [You@Example.com]\n").actions.allow).toEqual([
+      "you@example.com",
+    ]);
+  });
+
+  test("broken YAML is reported as such", () => {
+    expect(() => parse("title: [unclosed\n")).toThrow("Not valid YAML");
+  });
+});
+
+describe("readEnv", () => {
+  test("binds to loopback by default", () => {
+    const env = readEnv({});
+    expect(env.host).toBe("127.0.0.1");
+    expect(env.port).toBe(7070);
+    expect(env.agentToken).toBeNull();
+    expect(env.demo).toBe(false);
+    expect(env.trustProxy).toBe(false);
+  });
+
+  test("reads the overrides", () => {
+    const env = readEnv({
+      DOTDASH_HOST_ROOT: "/host/",
+      DOTDASH_AGENT_TOKEN: "  abc  ",
+      DOTDASH_DEMO: "true",
+      DOTDASH_PORT: "8080",
+    });
+    expect(env.hostRoot).toBe("/host");
+    expect(env.agentToken).toBe("abc");
+    expect(env.demo).toBe(true);
+    expect(env.port).toBe(8080);
+  });
+});

@@ -1,0 +1,41 @@
+# dot.dash on one machine, reachable only from that machine until you put
+# `tailscale serve` (or another reverse proxy) in front of it:
+#
+#   docker compose up -d
+#   sudo tailscale serve --bg 7070
+#
+# The second command publishes it at https://<machine>.<tailnet>.ts.net
+
+services:
+  dotdash:
+    build: .
+    image: dot.dash:latest
+    container_name: dotdash
+    restart: unless-stopped
+
+    # Host networking gives real interface counters for the network tile and
+    # lets `tailscale serve` on the host reach the dashboard on loopback.
+    network_mode: host
+
+    # Anything in .env reaches the container, so the config file can refer to
+    # it as ${NAME}. The file is optional.
+    env_file:
+      - path: .env
+        required: false
+
+    environment:
+      # Loopback only. The dashboard can stop and restart containers, so it
+      # should never listen on an address the wider network can reach.
+      DOTDASH_HOST: 127.0.0.1
+      DOTDASH_PORT: ${DOTDASH_PORT:-7070}
+      DOTDASH_HOST_ROOT: /host
+      # Set this on a machine another dot.dash should read (see README, "More machines").
+      DOTDASH_AGENT_TOKEN: ${DOTDASH_AGENT_TOKEN:-}
+
+    volumes:
+      # Container list, stats, logs and actions.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The host's filesystems, read-only, for disk usage, OS name and sensors.
+      - /:/host:ro,rslave
+      # dotdash.yaml and an optional icons folder.
+      - ./config:/config

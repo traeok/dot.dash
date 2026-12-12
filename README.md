@@ -1,0 +1,235 @@
+# dot.dash
+
+One screen for a self-hosted machine: its vitals, every container on it, and
+the services you care about. Start, stop and restart containers, read their
+logs, and jump to their web interfaces.
+
+![dot.dash showing two machines, sixteen containers and eleven services](docs/screenshot.jpg)
+
+It is built to sit behind `tailscale serve`, so the dashboard for a machine
+lives at that machine's own address, `https://server.your-tailnet.ts.net`, and
+only people on your tailnet can reach it.
+
+- **Vitals** for CPU (with per-core load and temperature), memory, network and
+  disks, read straight from `/proc` and `/sys` every two seconds and kept for an
+  hour, with a crosshair on every chart
+- **Containers** with state, health, CPU and memory, a sparkline each, and
+  one-click open, restart, stop and start; click one for details and live logs
+- **Services** checked over HTTP or TCP on their own schedule, each with its
+  recent history drawn as Morse: a dot for every answer, a dash for every miss
+- **More machines** in the same dashboard, each read from a dot.dash running there
+- **No database, no accounts, no telemetry.** One process, one optional YAML
+  file, and history that lives in memory
+
+There is a [light theme](docs/screenshot-light.jpg) too, and the layout folds
+down to a tablet and a phone.
+
+## Quick start
+
+You need Docker with the Compose plugin. From a checkout of this repository:
+
+```bash
+docker compose up -d --build
+```
+
+The dashboard is now on `http://127.0.0.1:7070`, on that machine only. With no
+configuration it shows the machine and every container on it.
+
+To publish it on your tailnet:
+
+```bash
+sudo tailscale serve --bg 7070
+```
+
+That serves it at `https://<machine>.<tailnet>.ts.net` with a real certificate
+(HTTPS has to be enabled for the tailnet, under DNS in the admin console).
+`tailscale serve status` shows the address, and `tailscale serve --https=443 off`
+takes it down again.
+
+Want to look before you install anything? With [Bun](https://bun.sh):
+
+```bash
+bun install && bun run build && bun run start:demo
+```
+
+This runs the whole interface on made-up machines and containers.
+
+## Configuration
+
+Everything is optional. To change something, copy the example and edit it:
+
+```bash
+cp config/dotdash.example.yaml config/dotdash.yaml
+```
+
+[`config/dotdash.example.yaml`](config/dotdash.example.yaml) documents every
+key. Saving the file applies it straight away; if it has a mistake, the log says
+what is wrong and the previous configuration keeps running.
+
+### Describing containers
+
+A container is listed under its own name until you say otherwise. The tidiest
+place to say so is on the container itself:
+
+```yaml
+services:
+  jellyfin:
+    image: jellyfin/jellyfin
+    labels:
+      dotdash.name: Jellyfin
+      dotdash.url: https://jellyfin.your-tailnet.ts.net
+      dotdash.icon: di:jellyfin
+      dotdash.group: Media
+```
+
+| Label           | What it does                                                                           |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `dotdash.name`  | Display name                                                                           |
+| `dotdash.url`   | Where "open" goes                                                                      |
+| `dotdash.icon`  | `di:<name>` from [dashboard-icons][di], an https address, or a file in `config/icons/` |
+| `dotdash.group` | Group name                                                                             |
+| `dotdash.hide`  | `"true"` leaves the container off the dashboard                                        |
+
+The same can be set per container name under `containers.overrides` in the
+config file, which wins over labels. A container with no `url` links to its
+first published TCP port unless you set `containers.portLinks: false`.
+
+[di]: https://github.com/homarr-labs/dashboard-icons
+
+### Services
+
+Anything with an address can be watched, whether or not it is a container:
+
+```yaml
+services:
+  - name: Home Assistant
+    url: https://home.your-tailnet.ts.net
+    group: Home
+  - name: Router
+    url: https://192.168.1.1
+    insecure: true # self-signed certificate
+    interval: 1m
+  - name: NAS shares
+    tcp: nas.lan:445
+```
+
+An HTTP service is up when it answers with a status under 400, or with what you
+list in `expect`. Checks run from the dot.dash container, which shares the
+host's network, so `127.0.0.1` and LAN names resolve the way they do on the host.
+
+### Who can press the buttons
+
+By default, anyone who can open the dashboard can act on containers. To narrow
+that down to particular people:
+
+```yaml
+actions:
+  allow:
+    - you@example.com
+```
+
+`tailscale serve` tells dot.dash who is looking, so the people listed get the
+buttons and everyone else gets a read-only view. `actions.enabled: false` makes
+it read-only for everybody.
+
+### More machines
+
+Run dot.dash on each machine. On the ones you want to read from elsewhere, set a
+token before starting it:
+
+```bash
+echo "DOTDASH_AGENT_TOKEN=$(openssl rand -hex 32)" >> .env
+docker compose up -d
+```
+
+and publish it with `tailscale serve --bg 7070` as above. Then, on the machine
+whose dashboard you want them in:
+
+```yaml
+machines:
+  - id: local
+  - id: nas
+    url: https://nas.your-tailnet.ts.net
+    token: ${NAS_AGENT_TOKEN}
+```
+
+with `NAS_AGENT_TOKEN=...` in that machine's `.env`, which Compose passes to the
+container. Vitals, containers, logs and actions for `nas` then go through its
+dot.dash. The agent endpoints do not exist on a machine until a token is set
+there.
+
+### Environment
+
+| Variable              | Default                       | Meaning                                             |
+| --------------------- | ----------------------------- | --------------------------------------------------- |
+| `DOTDASH_HOST`        | `127.0.0.1`                   | Address to listen on                                |
+| `DOTDASH_PORT`        | `7070`                        | Port to listen on                                   |
+| `DOTDASH_CONFIG`      | `config/dotdash.yaml`         | Config file (`/config/dotdash.yaml` in the image)   |
+| `DOTDASH_HOST_ROOT`   | empty                         | Where the host's `/` is mounted inside a container  |
+| `DOCKER_HOST`         | `unix:///var/run/docker.sock` | Engine API: a unix socket, `tcp://` or `http://`    |
+| `DOTDASH_AGENT_TOKEN` | empty                         | Turns on the agent endpoints for another dot.dash   |
+| `DOTDASH_TRUST_PROXY` | off                           | Believe Tailscale identity headers from any address |
+| `DOTDASH_DEMO`        | off                           | Show made-up data                                   |
+
+## Security
+
+dot.dash controls containers, so treat access to it like access to the Docker
+socket.
+
+- It listens on loopback unless you change `DOTDASH_HOST`. Put `tailscale serve`
+  or another authenticating proxy in front; do not expose the port itself.
+- Actions need a header that a page on another site cannot send, and are refused
+  when the browser reports a cross-site request.
+- Tailscale's identity headers are believed only when the request comes from a
+  proxy on the same machine. If your proxy runs elsewhere, set
+  `DOTDASH_TRUST_PROXY=1` and make sure nothing else can reach the port.
+- The dashboard can start, stop, restart, pause and resume containers. It cannot
+  remove them, run commands in them or change them, and it will not stop the
+  container it runs in.
+- To hand it less than the whole Docker socket, point `DOCKER_HOST` at a socket
+  proxy that allows `GET /version`, `GET` on containers and `POST` on the five
+  actions above.
+- The host's filesystem is mounted read-only, to read disk usage, the OS name
+  and temperature sensors.
+
+## How it is put together
+
+A single [Bun](https://bun.sh) process serves the API and the built interface.
+
+| Part      | Made with                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------- |
+| Server    | Bun, [Hono](https://hono.dev), [Zod](https://zod.dev); `/proc`, `/sys` and the Docker Engine API read directly |
+| Interface | React, [visx](https://airbnb.io/visx) for the charts, Tailwind CSS, Vite                                       |
+| Live data | One server-sent event stream: a snapshot, then small updates                                                   |
+| Tooling   | TypeScript, Biome, `bun test`                                                                                  |
+
+```
+src/server    reading the machine, Docker, service checks, the HTTP API
+src/client    the interface: tiles, charts, the container sheet
+src/shared    the types both sides agree on
+test          bun tests, including a stand-in Docker Engine on a unix socket
+```
+
+## Development
+
+```bash
+bun install
+bun run dev        # API on :7070, interface with hot reload on :5173
+bun run dev:demo   # the same, on made-up data
+bun test
+bun run typecheck
+bun run lint
+```
+
+Outside a container, dot.dash reads the machine it runs on directly. It needs
+to be able to open the Docker socket to list containers; without that, the
+vitals still work and the containers tile says what went wrong. Podman's
+Docker-compatible socket works as well: start it with `podman system service`
+and point `DOCKER_HOST` at it.
+
+### The layout
+
+On a desktop the tiles sit on a grid twelve columns wide and eight rows tall
+that fills the window exactly. Rearrange or resize them under `layout` in the
+config file; the example lists the default arrangement. When no services are
+configured, their place is taken by a tile ranking the busiest containers.

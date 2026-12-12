@@ -1,0 +1,109 @@
+# dot.dash configuration
+#
+# Copy this to config/dotdash.yaml and edit. Every key is optional: with no file
+# at all, dot.dash shows the machine it runs on and every container on it.
+# Edits are picked up as soon as the file is saved; no restart needed.
+#
+# Anywhere a string appears you can write ${NAME} to pull in an environment
+# variable, which keeps tokens out of this file.
+
+# Shown in the header and the browser tab.
+title: dot.dash
+
+# How often vitals are read, and how far back the charts can reach.
+sample:
+  interval: 2s # 1s to 60s
+  history: 1h # 5m to 6h, kept in memory only
+
+# Machines to show. The one without a `url` is the machine dot.dash runs on.
+# The others are read from a dot.dash running there (see README, "More machines").
+machines:
+  - id: local
+    # name: atlas            # defaults to the hostname
+    # host: atlas.tail1234.ts.net   # used to link published ports; defaults to the address you browse to
+    # mounts: [/, /mnt/media]       # show only these in the storage tile
+  # - id: nas
+  #   name: nas
+  #   url: https://nas.tail1234.ts.net
+  #   token: ${NAS_AGENT_TOKEN}
+
+containers:
+  # Names to leave off the dashboard. * and ? are wildcards.
+  hide: []
+  #  - "*-init"
+  #  - buildx_buildkit_*
+
+  # Turn a container's first published port into its "open" link when it has no url.
+  portLinks: true
+
+  # Per-container details, keyed by container name. The same things can be set
+  # as labels on the container itself, which is usually the better home for them:
+  #
+  #   labels:
+  #     dotdash.name: Jellyfin
+  #     dotdash.url: https://jellyfin.tail1234.ts.net
+  #     dotdash.icon: di:jellyfin
+  #     dotdash.group: Media
+  #     dotdash.hide: "true"
+  #
+  # What is written here wins over labels.
+  overrides: {}
+  #  jellyfin:
+  #    name: Jellyfin
+  #    url: https://jellyfin.tail1234.ts.net
+  #    icon: di:jellyfin
+  #  watchtower:
+  #    hide: true
+
+# Things to keep an eye on that are not necessarily containers: sites, APIs,
+# the router, a NAS share. Each is checked on its own interval and keeps its
+# last 60 results as a strip of dots (answered) and dashes (missed).
+services: []
+#  - name: Jellyfin
+#    url: https://jellyfin.tail1234.ts.net # where a click goes, and what is checked
+#    group: Media
+#    icon: di:jellyfin
+#
+#  - name: Home Assistant
+#    url: https://home.tail1234.ts.net
+#    check: http://127.0.0.1:8123/manifest.json # check a different address than the link
+#    expect: 200 # 200, "200-299" or "200,204,301-302"; anything under 400 by default
+#    group: Home
+#
+#  - name: Router
+#    url: https://192.168.1.1
+#    insecure: true # accept a self-signed certificate
+#    interval: 1m # 5s to 1h, default 30s
+#    timeout: 3s # default 5s
+#    method: HEAD # GET by default
+#
+#  - name: NAS shares
+#    tcp: nas.lan:445 # just see whether the port answers
+#    group: Network
+
+# Icons, wherever one is accepted:
+#   di:jellyfin              an icon from the dashboard-icons collection, loaded from jsDelivr
+#   https://example.com/x.svg  any image address
+#   /icons/mine.svg          a file you put in config/icons/
+# With no icon, a monogram is drawn from the name.
+
+# Starting, stopping and restarting containers from the dashboard.
+actions:
+  enabled: true
+  # Tailscale logins allowed to act. When dot.dash sits behind `tailscale serve`
+  # it knows who is looking; everyone else gets a read-only view. Leave empty to
+  # let anyone who can reach the dashboard act.
+  allow: []
+  #  - you@example.com
+
+# The desktop arrangement, on a grid 12 columns wide and 8 rows tall. Leave this
+# out for the designed layout. Types: cpu, memory, network, storage, host,
+# containers, services, busiest.
+# layout:
+#   - { type: cpu, col: 1, row: 1, w: 4, h: 3 }
+#   - { type: memory, col: 5, row: 1, w: 3, h: 3 }
+#   - { type: network, col: 8, row: 1, w: 3, h: 3 }
+#   - { type: host, col: 11, row: 1, w: 2, h: 1 }
+#   - { type: storage, col: 11, row: 2, w: 2, h: 2 }
+#   - { type: containers, col: 1, row: 4, w: 8, h: 5 }
+#   - { type: services, col: 9, row: 4, w: 4, h: 5 }
