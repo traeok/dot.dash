@@ -1,4 +1,7 @@
-# dot.dash
+<h1 align="center">
+  <img src="docs/logo.png" width="144" height="144" alt=""><br>
+  dot.dash
+</h1>
 
 One screen for a self-hosted machine: its vitals, every container on it, and
 the services you care about. Start, stop and restart containers, read their
