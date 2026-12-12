@@ -24,6 +24,8 @@ export interface MirrorChartProps {
   labels: [above: string, below: string];
   from: number;
   to: number;
+  /** The least each half's scale covers, so charts side by side can share one. */
+  peaks?: [above: number, below: number];
   summary: string;
   inset?: number;
 }
@@ -39,6 +41,7 @@ const END = 14;
  */
 export function MirrorChart(props: MirrorChartProps) {
   const { t, above, below, labels, from, to, summary, inset = 20 } = props;
+  const [leastA, leastB] = props.peaks ?? [0, 0];
   const { parentRef, width, height } = useParentSize({ debounceTime: 40 });
   const id = useId().replace(/[^a-z0-9]/gi, "");
 
@@ -48,10 +51,10 @@ export function MirrorChart(props: MirrorChartProps) {
     return {
       a: downsample(t, above, start, limit),
       b: downsample(t, below, start, limit),
-      peakA: niceByteCeiling(summarize(above, start).max, 16 * 1024),
-      peakB: niceByteCeiling(summarize(below, start).max, 16 * 1024),
+      peakA: niceByteCeiling(Math.max(leastA, summarize(above, start).max), 16 * 1024),
+      peakB: niceByteCeiling(Math.max(leastB, summarize(below, start).max), 16 * 1024),
     };
-  }, [t, above, below, from, width]);
+  }, [t, above, below, from, width, leastA, leastB]);
 
   const room = Math.max(1, height - TOP - BOTTOM);
   // Give the quieter side at least 30% so it never collapses into the baseline.

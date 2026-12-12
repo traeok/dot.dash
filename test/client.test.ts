@@ -10,12 +10,21 @@ import {
   splitBytes,
 } from "../src/client/lib/format";
 import {
+  ALL_MACHINES,
+  fullestDisk,
+  resolveView,
+  sharedPeaks,
+  troubled,
+} from "../src/client/lib/machines";
+import {
   downsample,
   firstAtOrAfter,
   nearest,
   niceByteCeiling,
+  percentCeiling,
   summarize,
 } from "../src/client/lib/series";
+import type { ContainerInfo, FsUsage, MachineState } from "../src/shared/types";
 
 describe("format", () => {
   test("bytes pick a unit that keeps the number short", () => {
@@ -93,5 +102,49 @@ describe("series", () => {
     expect(niceByteCeiling(7 * MB, MB)).toBe(10 * MB);
     expect(niceByteCeiling(100, MB)).toBe(MB);
     expect(niceByteCeiling(600 * MB, MB)).toBe(1024 * MB);
+  });
+});
+
+describe("every machine", () => {
+  test("opens on all of them, unless there is one or one was chosen", () => {
+    expect(resolveView(["studio", "tnix"], null)).toBe(ALL_MACHINES);
+    expect(resolveView(["studio", "tnix"], ALL_MACHINES)).toBe(ALL_MACHINES);
+    expect(resolveView(["studio", "tnix"], "tnix")).toBe("tnix");
+    expect(resolveView(["studio", "tnix"], "gone")).toBe(ALL_MACHINES);
+    expect(resolveView(["studio"], ALL_MACHINES)).toBe("studio");
+    expect(resolveView([], null)).toBeNull();
+  });
+
+  const machine = (t: number[], cpu: number[], netRx: number[]) =>
+    ({ history: { t, cpu, netRx, netTx: netRx } }) as unknown as MachineState;
+
+  test("charts share the highest peak inside the window", () => {
+    const machines = [
+      machine([0, 10, 20], [90, 5, 8], [1, 2, 3]),
+      machine([10, 20], [30, 12], [700, 4]),
+      machine([], [], []),
+    ];
+    expect(sharedPeaks(machines, 10)).toEqual({ cpu: 30, netRx: 700, netTx: 700 });
+    expect(percentCeiling(30)).toBe(50);
+    expect(percentCeiling(99)).toBe(100);
+  });
+
+  test("the fullest disk is by share, not by size", () => {
+    const disk = (mount: string, used: number, total: number) =>
+      ({ mount, used, total }) as unknown as FsUsage;
+    expect(fullestDisk([disk("/", 90, 100), disk("/media", 500, 1000)])?.mount).toBe("/");
+    expect(fullestDisk([])).toBeNull();
+  });
+
+  test("only containers needing attention are called out", () => {
+    const container = (name: string, rest: object) =>
+      ({ name, health: null, exitCode: null, ...rest }) as unknown as ContainerInfo;
+    const list = [
+      container("web", { state: "running" }),
+      container("sick", { state: "running", health: "unhealthy" }),
+      container("job", { state: "exited", exitCode: 0 }),
+      container("crashed", { state: "exited", exitCode: 1 }),
+    ];
+    expect(troubled(list).map((c) => c.name)).toEqual(["sick", "crashed"]);
   });
 });

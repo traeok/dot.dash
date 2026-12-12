@@ -94,6 +94,11 @@ export function summarize(
   return { min, max, avg: sum / count };
 }
 
+/** The first of 25, 50, 75 or 100 that leaves a peak some air, for the top of a percent axis. */
+export function percentCeiling(peak: number): number {
+  return [25, 50, 75, 100].find((step) => peak <= step * 0.86) ?? 100;
+}
+
 /** Rounds up to 1, 2 or 5 times a power of 1024-friendly steps, so a byte axis ends on a clean number. */
 export function niceByteCeiling(value: number, floor: number): number {
   const target = Math.max(value, floor);

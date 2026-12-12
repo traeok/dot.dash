@@ -219,6 +219,113 @@
   }
 }
 
+/* ── Every machine ──────────────────────────────────────────────────────────
+   One column per machine, with services beside them. Columns are as tall as the
+   window; once they wrap, the machines scroll and the services stay put. */
+
+.overview {
+  display: grid;
+  gap: var(--gap);
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.overview[data-services] {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.overview > .tile {
+  grid-area: auto;
+}
+
+.machines {
+  display: grid;
+  gap: var(--gap);
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  /* The four parts of a machine, so each lines up with its neighbours'. */
+  grid-auto-rows: auto minmax(420px, 1fr) auto auto;
+}
+
+.machine {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 24px;
+  background: var(--tile);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* Keeps its place when there is no disk to show above it. */
+.machine > :last-child {
+  grid-row: 4;
+}
+
+.machine-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.panels {
+  display: grid;
+  gap: 8px;
+  min-height: 0;
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+@media (max-width: 1179px), (max-height: 699px) {
+  .overview[data-services] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview {
+    grid-template-rows: none;
+    align-content: start;
+  }
+
+  .machines {
+    overflow: visible;
+    grid-auto-rows: auto;
+  }
+
+  .panels {
+    grid-auto-rows: 148px;
+  }
+}
+
+/* Two abreast keeps a machine short enough that the next one is in reach on a phone. */
+@media (max-width: 719px) {
+  .panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: 156px;
+  }
+
+  .panel[data-wide] {
+    grid-column: span 2;
+  }
+}
+
 /* ── Vitals skins ───────────────────────────────────────────────────────────
    Each skin is a tonal shift inside one hue family, deep enough that white
    text and tone-on-tone charts stay readable across the whole tile. */
@@ -269,6 +376,10 @@
   line-height: 1;
   font-weight: 500;
   letter-spacing: -0.03em;
+}
+
+.panel .figure {
+  font-size: 30px;
 }
 
 .figure-unit {

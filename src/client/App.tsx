@@ -1,12 +1,14 @@
 import { type CSSProperties, useEffect } from "react";
-import type { MachineState, TileSpec } from "../shared/types";
+import type { DashState, MachineState, TileSpec } from "../shared/types";
 import { ContainerSheet } from "./ContainerSheet";
 import { Glyph } from "./components/Glyph";
 import { Header } from "./components/Header";
 import { Tips } from "./components/Tips";
 import { Toasts } from "./components/Toasts";
 import { defaultLayout, rowsFor } from "./lib/layout";
+import { ALL_MACHINES } from "./lib/machines";
 import { containerStatus } from "./lib/status";
+import { Overview } from "./Overview";
 import { connect, useStore } from "./store";
 import { BusiestTile } from "./tiles/BusiestTile";
 import { ContainersTile } from "./tiles/ContainersTile";
@@ -49,40 +51,58 @@ export function App() {
     );
   }
 
-  const layout = dash.layout ?? defaultLayout(dash.services.length > 0);
-  const rows = rowsFor(layout);
   const window = Math.min(range, dash.window);
-  const to = machine.history.t[machine.history.t.length - 1] ?? Date.now();
-  const from = to - window;
-
+  const all = machineId === ALL_MACHINES;
   return (
     <div className="shell">
-      <Header dash={dash} machineId={machine.id} />
-      <main
-        className="grid-tiles"
-        style={
-          rows > 8
-            ? ({ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` } as CSSProperties)
-            : undefined
-        }
-      >
-        {layout.map((spec, index) => (
-          <TileFor
-            // biome-ignore lint/suspicious/noArrayIndexKey: the layout is a fixed list
-            key={`${spec.type}-${index}`}
-            spec={spec}
-            order={index}
-            machine={machine}
-            from={from}
-            to={to}
-            range={window}
-          />
-        ))}
-      </main>
+      <Header dash={dash} machineId={all ? ALL_MACHINES : machine.id} />
+      {all ? (
+        <Overview dash={dash} range={window} />
+      ) : (
+        <MachineGrid dash={dash} machine={machine} window={window} />
+      )}
       <ContainerSheet />
       <Toasts />
       <Tips />
     </div>
+  );
+}
+
+interface MachineGridProps {
+  dash: DashState;
+  machine: MachineState;
+  window: number;
+}
+
+/** One machine in full, on the tile grid. */
+function MachineGrid({ dash, machine, window }: MachineGridProps) {
+  const layout = dash.layout ?? defaultLayout(dash.services.length > 0);
+  const rows = rowsFor(layout);
+  const to = machine.history.t[machine.history.t.length - 1] ?? Date.now();
+  const from = to - window;
+
+  return (
+    <main
+      className="grid-tiles"
+      style={
+        rows > 8
+          ? ({ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` } as CSSProperties)
+          : undefined
+      }
+    >
+      {layout.map((spec, index) => (
+        <TileFor
+          // biome-ignore lint/suspicious/noArrayIndexKey: the layout is a fixed list
+          key={`${spec.type}-${index}`}
+          spec={spec}
+          order={index}
+          machine={machine}
+          from={from}
+          to={to}
+          range={window}
+        />
+      ))}
+    </main>
   );
 }
 
