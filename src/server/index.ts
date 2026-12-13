@@ -1,5 +1,6 @@
 import { existsSync, watch } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { Alerts, Ntfy } from "./alerts";
 import { createApp } from "./app";
 import { type Config, ConfigError, loadConfig, readEnv } from "./config";
 import { Hub } from "./hub";
@@ -7,6 +8,10 @@ import { log } from "./util";
 import { VERSION } from "./version";
 
 const env = readEnv();
+// Long-lived, so open alerts and undelivered notices outlast a config reload.
+const alerts = env.demo
+  ? null
+  : new Alerts(new Ntfy(), join(dirname(env.configPath), "alerts-state.json"));
 
 async function readConfig(): Promise<Config> {
   try {
@@ -20,7 +25,8 @@ async function readConfig(): Promise<Config> {
 }
 
 function build(config: Config) {
-  const hub = new Hub(config, env);
+  alerts?.configure(config);
+  const hub = new Hub(config, env, alerts);
   hub.start();
   return { hub, app: createApp(hub, env) };
 }
@@ -43,6 +49,7 @@ const server = Bun.serve({
 });
 
 log("info", `dot.dash ${VERSION} listening on http://${server.hostname}:${server.port}`);
+alerts?.start();
 if (env.demo) log("info", "Demo mode: showing made-up machines, containers and services");
 else if (!existsSync(env.configPath)) {
   log("info", `No config at ${env.configPath}; showing this machine with the defaults`);
@@ -71,6 +78,7 @@ if (existsSync(configDir)) {
 }
 
 function shutdown() {
+  alerts?.stop();
   runtime.hub.stop();
   void server.stop(true);
   process.exit(0);

@@ -68,6 +68,20 @@ const MachineSchema = z.strictObject({
   token: optionalText,
   /** Show only these mount points in the storage tile. */
   mounts: z.array(z.string()).optional(),
+  /** `false` for no alerts about this machine, or which ones to send. On by default. */
+  alerts: z
+    .union([
+      z.boolean(),
+      z.strictObject({
+        /** When the machine stops answering. Only means something for a machine with a url. */
+        offline: z.boolean().optional(),
+        /** When Docker stops answering, or a container fails. */
+        containers: z.boolean().optional(),
+        /** Container names to leave out, with * and ? wildcards. */
+        mute: z.array(z.string()).optional(),
+      }),
+    ])
+    .optional(),
 });
 
 const ServiceSchema = z
@@ -89,6 +103,8 @@ const ServiceSchema = z
     insecure: z.boolean().default(false),
     group: optionalText,
     icon: optionalText,
+    /** Set to false to leave this service out of alerts. */
+    alerts: z.boolean().optional(),
   })
   .refine((s) => s.url || s.check || s.tcp, { message: "needs one of url, check or tcp" });
 
@@ -98,6 +114,8 @@ const OverrideSchema = z.strictObject({
   icon: optionalText,
   group: optionalText,
   hide: z.boolean().optional(),
+  /** Set to false to leave this container out of alerts. */
+  alerts: z.boolean().optional(),
 });
 
 const TILE_TYPES = [
@@ -146,12 +164,30 @@ const ConfigSchema = z.strictObject({
     })
     .prefault({}),
   layout: z.array(TileSchema).optional(),
+  alerts: z
+    .strictObject({
+      /** A self-hosted ntfy server to publish to. Alerts are off until this is set. */
+      ntfy: z
+        .strictObject({
+          url: z.url(),
+          topic: z.string().regex(/^[\w-]{1,64}$/, "use letters, digits, - and _"),
+          /** An access token, for a server that does not let anyone publish. */
+          token: optionalText,
+        })
+        .optional(),
+      /** Where tapping a notification goes, usually this dashboard's address. */
+      link: z.url().optional(),
+      /** How long a machine has to go unanswered before it counts as down. */
+      offlineAfter: duration("1m", 10_000, 3_600_000),
+    })
+    .prefault({}),
 });
 
 type Parsed = z.output<typeof ConfigSchema>;
 export type MachineConfig = Parsed["machines"][number];
 export type ServiceConfig = Parsed["services"][number] & { id: string };
 export type ContainerOverride = z.output<typeof OverrideSchema>;
+export type AlertsConfig = Parsed["alerts"];
 
 export interface Config extends Omit<Parsed, "services" | "layout"> {
   services: ServiceConfig[];

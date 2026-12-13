@@ -1,0 +1,504 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ContainerInfo, DockerStatus, ServiceState } from "../shared/types";
+import type { AlertsConfig, Config, MachineConfig } from "./config";
+import { globToRegExp, log } from "./util";
+
+/**
+ * Down alerts. Every machine, Docker engine, container and service the
+ * dashboard watches is a condition that is failing, fine, or unknown for now.
+ * A condition that keeps failing long enough sends one notice, and one more
+ * when it has been fine long enough; nothing in between. Open alerts are kept
+ * on disk, so a restart or a config reload does not send them again.
+ */
+
+export interface Notice {
+  kind: "down" | "up";
+  title: string;
+  message: string;
+}
+
+/** Where notices go. */
+export interface Notifier {
+  configure(settings: AlertsConfig): void;
+  send(notice: Notice): void;
+  stop(): void;
+}
+
+/** What the hub tells the alerts about. */
+export interface AlertSink {
+  machineStatus(id: string, online: boolean, error: string | null): void;
+  containers(id: string, docker: DockerStatus, containers: ContainerInfo[]): void;
+  service(state: ServiceState): void;
+}
+
+interface Reading {
+  failing: boolean;
+  /** What it is about, as a notice names it: "studio", "Jellyfin on trexbox". */
+  subject: string;
+  /** What became of it: "is unreachable", "is back". */
+  what: string;
+  message: string;
+}
+
+interface Rule {
+  /** How long a condition has to keep failing before the alert goes out. */
+  fireAfter: number;
+  /** How long it has to be fine again before the recovery goes out. */
+  clearAfter: number;
+}
+
+interface Tracked {
+  /** Null while it cannot be told, as for the containers of a machine that is not answering. */
+  reading: Reading | null;
+  subject: string;
+  rule: Rule;
+  /** When the reading last turned from failing to fine or back. */
+  since: number;
+}
+
+interface OpenAlert {
+  /** When it started failing. */
+  since: number;
+  firedAt: number;
+}
+
+/** Docker has to stay unanswering this long; one slow reply is not an outage. */
+const DOCKER_RULE: Rule = { fireAfter: 30_000, clearAfter: 0 };
+/** A container has to stay up this long to count as back, so a crash loop is one alert. */
+const CONTAINER_RULE: Rule = { fireAfter: 0, clearAfter: 30_000 };
+const SERVICE_RULE: Rule = { fireAfter: 0, clearAfter: 0 };
+/** Failed checks in a row before a service counts as down. */
+const SERVICE_FAILURES = 2;
+const TICK_MS = 5_000;
+
+/** What a machine's `alerts` key comes to. */
+interface MachineAlerts {
+  /** The configured name or id, not the hostname, so a notice and its recovery agree. */
+  name: string;
+  remote: boolean;
+  offline: boolean;
+  containers: boolean;
+  mute: RegExp[];
+}
+
+function machineAlerts(machine: MachineConfig): MachineAlerts {
+  const setting = machine.alerts ?? true;
+  const on = typeof setting === "boolean" ? setting : null;
+  return {
+    name: machine.name ?? machine.id,
+    remote: Boolean(machine.url),
+    offline: on ?? (setting as { offline?: boolean }).offline ?? true,
+    containers: on ?? (setting as { containers?: boolean }).containers ?? true,
+    mute: (typeof setting === "object" ? (setting.mute ?? []) : []).map(globToRegExp),
+  };
+}
+
+/**
+ * Stops that someone asked for: a clean exit, or the signals `docker stop` and
+ * `docker kill` send. 137 is also what the kernel's out-of-memory killer leaves,
+ * which Docker records separately.
+ */
+export function isCleanExit(container: Pick<ContainerInfo, "exitCode" | "oomKilled">): boolean {
+  const code = container.exitCode;
+  if (code === null || code === 0 || code === 130 || code === 143) return true;
+  return code === 137 && !container.oomKilled;
+}
+
+/** Whether a container is in trouble, and how a notice would put it. */
+export function containerReading(container: ContainerInfo, machine: string): Reading {
+  const subject = `${container.label} on ${machine}`;
+  const failing = (what: string, message: string) => ({ failing: true, subject, what, message });
+  const fine = (what: string, message: string) => ({ failing: false, subject, what, message });
+  switch (container.state) {
+    case "dead":
+      return failing("is dead", "Docker could not stop or remove it cleanly");
+    case "restarting":
+      return failing("keeps restarting", "It exits and Docker starts it again");
+    case "exited":
+      if (container.oomKilled) {
+        return failing(
+          "ran out of memory",
+          `Killed by the kernel, exit code ${container.exitCode}`,
+        );
+      }
+      if (!isCleanExit(container)) {
+        return failing("stopped with an error", `Exited with code ${container.exitCode}`);
+      }
+      return fine("was stopped", "Stopped cleanly");
+    case "running":
+      if (container.health === "unhealthy") {
+        return failing("is unhealthy", "Its health check is failing");
+      }
+      return fine("is back", "Running again");
+    default:
+      return fine("is back", `Now ${container.state}`);
+  }
+}
+
+/** "45 seconds", "12 minutes", "3 hours 5 minutes", "2 days". */
+export function span(ms: number): string {
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return unit(seconds, "second");
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return unit(minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) {
+    const rest = minutes % 60;
+    return rest ? `${unit(hours, "hour")} ${unit(rest, "minute")}` : unit(hours, "hour");
+  }
+  return unit(Math.round(hours / 24), "day");
+}
+
+export class Alerts implements AlertSink {
+  private tracked = new Map<string, Tracked>();
+  private open = new Map<string, OpenAlert>();
+  private machines = new Map<string, MachineAlerts>();
+  private services = new Map<string, boolean>();
+  private enabled = false;
+  private offlineAfter = 60_000;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private saveFailed = false;
+
+  /**
+   * @param statePath where open alerts are kept between runs; null keeps them in memory only
+   */
+  constructor(
+    private readonly notifier: Notifier,
+    private readonly statePath: string | null,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.load();
+  }
+
+  configure(config: Config): void {
+    this.enabled = Boolean(config.alerts.ntfy);
+    this.offlineAfter = config.alerts.offlineAfter;
+    this.notifier.configure(config.alerts);
+    this.machines = new Map(config.machines.map((m) => [m.id, machineAlerts(m)]));
+    this.services = new Map(config.services.map((s) => [s.id, s.alerts !== false]));
+    // Whatever is no longer watched is let go without a word.
+    for (const key of this.keys()) if (!this.watched(key)) this.forget(key);
+  }
+
+  start(): void {
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.notifier.stop();
+  }
+
+  /** Sends whatever has now failed, or been fine, for long enough. */
+  tick(): void {
+    if (!this.enabled) return;
+    const now = this.now();
+    for (const key of this.tracked.keys()) this.evaluate(key, now);
+  }
+
+  machineStatus(id: string, online: boolean, error: string | null): void {
+    const settings = this.machines.get(id);
+    if (!this.enabled || !settings) return;
+    const { name } = settings;
+    if (settings.remote && settings.offline) {
+      this.observe(
+        `machine:${id}`,
+        online
+          ? { failing: false, subject: name, what: "is back", message: "Answering again" }
+          : {
+              failing: true,
+              subject: name,
+              what: "is unreachable",
+              message: `No answer for over ${span(this.offlineAfter)}${error ? `: ${error}` : ""}`,
+            },
+        { fireAfter: this.offlineAfter, clearAfter: 0 },
+      );
+    }
+    // What was last heard of its containers says nothing about them now.
+    if (!online) {
+      for (const key of this.keys(`docker:${id}`, `container:${id}:`)) this.hold(key);
+    }
+  }
+
+  containers(id: string, docker: DockerStatus, containers: ContainerInfo[]): void {
+    const settings = this.machines.get(id);
+    if (!this.enabled || !settings?.containers) return;
+    const { name } = settings;
+    if (!docker.available) {
+      this.observe(
+        `docker:${id}`,
+        {
+          failing: true,
+          subject: `Docker on ${name}`,
+          what: "is not answering",
+          message: docker.error ?? "No answer from the Docker engine",
+        },
+        DOCKER_RULE,
+      );
+      for (const key of this.keys(`container:${id}:`)) this.hold(key);
+      return;
+    }
+    this.observe(
+      `docker:${id}`,
+      { failing: false, subject: `Docker on ${name}`, what: "is back", message: "Answering again" },
+      DOCKER_RULE,
+    );
+
+    const seen = new Set<string>();
+    for (const container of containers) {
+      const key = `container:${id}:${container.name}`;
+      if (container.muted || settings.mute.some((glob) => glob.test(container.name))) {
+        this.forget(key);
+        continue;
+      }
+      seen.add(key);
+      this.observe(key, containerReading(container, name), CONTAINER_RULE);
+    }
+    // A container that failed and is now gone is no longer failing.
+    for (const key of this.keys(`container:${id}:`)) {
+      if (seen.has(key)) continue;
+      if (!this.open.has(key)) {
+        this.forget(key);
+        continue;
+      }
+      const subject =
+        this.tracked.get(key)?.subject ?? `${key.slice(`container:${id}:`.length)} on ${name}`;
+      this.observe(
+        key,
+        { failing: false, subject, what: "was removed", message: "It is no longer on the machine" },
+        CONTAINER_RULE,
+      );
+    }
+  }
+
+  service(state: ServiceState): void {
+    if (!this.enabled || !this.services.get(state.id)) return;
+    const key = `service:${state.id}`;
+    if (state.status === "pending") {
+      this.hold(key);
+      return;
+    }
+    let failures = 0;
+    for (let i = state.history.length - 1; i >= 0 && !state.history[i]?.ok; i--) failures++;
+    // One miss is neither down nor back: history starts over after a restart or a reload.
+    if (failures > 0 && failures < SERVICE_FAILURES) {
+      this.hold(key);
+      return;
+    }
+    this.observe(
+      key,
+      failures >= SERVICE_FAILURES
+        ? {
+            failing: true,
+            subject: state.name,
+            what: "is down",
+            message: `Failed ${failures} checks in a row${state.message ? `: ${state.message}` : ""}`,
+          }
+        : {
+            failing: false,
+            subject: state.name,
+            what: "is back up",
+            message:
+              state.latency === null ? "Answering again" : `Answering again in ${state.latency} ms`,
+          },
+      SERVICE_RULE,
+    );
+  }
+
+  /** Keys of everything tracked or alerted on, optionally only those starting with a prefix. */
+  private keys(...prefixes: string[]): string[] {
+    const all = new Set([...this.tracked.keys(), ...this.open.keys()]);
+    return [...all].filter(
+      (key) => prefixes.length === 0 || prefixes.some((p) => key.startsWith(p)),
+    );
+  }
+
+  private watched(key: string): boolean {
+    const [kind, id = "", name = ""] = key.split(":");
+    if (kind === "service") return this.services.get(id) === true;
+    const machine = this.machines.get(id);
+    if (!machine) return false;
+    if (kind === "machine") return machine.remote && machine.offline;
+    if (kind === "docker") return machine.containers;
+    return machine.containers && !machine.mute.some((glob) => glob.test(name));
+  }
+
+  private observe(key: string, reading: Reading, rule: Rule): void {
+    const now = this.now();
+    const previous = this.tracked.get(key);
+    const changed = !previous?.reading || previous.reading.failing !== reading.failing;
+    this.tracked.set(key, {
+      reading,
+      subject: reading.subject,
+      rule,
+      since: changed ? now : previous.since,
+    });
+    this.evaluate(key, now);
+  }
+
+  private hold(key: string): void {
+    const tracked = this.tracked.get(key);
+    if (tracked) tracked.reading = null;
+  }
+
+  private forget(key: string): void {
+    this.tracked.delete(key);
+    if (this.open.delete(key)) this.save();
+  }
+
+  private evaluate(key: string, now: number): void {
+    const tracked = this.tracked.get(key);
+    if (!tracked?.reading) return;
+    const { reading, rule, since } = tracked;
+    const open = this.open.get(key);
+    if (reading.failing && !open && now - since >= rule.fireAfter) {
+      this.open.set(key, { since, firedAt: now });
+      this.save();
+      this.notifier.send({
+        kind: "down",
+        title: `${reading.subject} ${reading.what}`,
+        message: reading.message,
+      });
+    } else if (!reading.failing && open && now - since >= rule.clearAfter) {
+      this.open.delete(key);
+      this.save();
+      this.notifier.send({
+        kind: "up",
+        title: `${reading.subject} ${reading.what}`,
+        message: `${reading.message}. Down for ${span(since - open.since)}.`,
+      });
+    }
+  }
+
+  private load(): void {
+    if (!this.statePath) return;
+    try {
+      const saved = JSON.parse(readFileSync(this.statePath, "utf8")) as Record<string, OpenAlert>;
+      for (const [key, alert] of Object.entries(saved)) {
+        if (typeof alert?.since === "number") this.open.set(key, alert);
+      }
+    } catch {
+      // No alerts open yet, or a file that is not ours to read.
+    }
+  }
+
+  private save(): void {
+    if (!this.statePath) return;
+    try {
+      mkdirSync(dirname(this.statePath), { recursive: true });
+      const temporary = `${this.statePath}.tmp`;
+      writeFileSync(temporary, `${JSON.stringify(Object.fromEntries(this.open), null, 2)}\n`);
+      renameSync(temporary, this.statePath);
+      this.saveFailed = false;
+    } catch (error) {
+      if (!this.saveFailed) {
+        log("warn", `Could not save open alerts to ${this.statePath}:`, error);
+      }
+      this.saveFailed = true;
+    }
+  }
+}
+
+/** A notice not delivered within this long is dropped; it would only confuse by then. */
+const GIVE_UP_MS = 6 * 3_600_000;
+const RETRY_MS = 30_000;
+const MAX_QUEUE = 200;
+
+/** Publishes notices to a self-hosted ntfy server, retrying while it cannot be reached. */
+export class Ntfy implements Notifier {
+  private settings: AlertsConfig["ntfy"] | null = null;
+  private link: string | null = null;
+  private queue: { notice: Notice; at: number }[] = [];
+  private pending: Promise<void> | null = null;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private failing = false;
+
+  constructor(private readonly fetcher: typeof fetch = fetch) {}
+
+  configure(settings: AlertsConfig): void {
+    this.settings = settings.ntfy ?? null;
+    this.link = settings.link ?? null;
+  }
+
+  send(notice: Notice): void {
+    log("info", `Alert: ${notice.title}. ${notice.message}`);
+    this.queue.push({ notice, at: Date.now() });
+    if (this.queue.length > MAX_QUEUE) this.queue.shift();
+    void this.flush();
+  }
+
+  stop(): void {
+    clearTimeout(this.retry);
+  }
+
+  /** Sends what is queued, in order. Resolves once the queue is empty or delivery has to wait. */
+  flush(): Promise<void> {
+    this.pending ??= this.drain().finally(() => {
+      this.pending = null;
+    });
+    return this.pending;
+  }
+
+  private async drain(): Promise<void> {
+    clearTimeout(this.retry);
+    while (this.queue.length > 0) {
+      const item = this.queue[0] as { notice: Notice; at: number };
+      try {
+        await this.publish(item.notice);
+        this.queue.shift();
+        if (this.failing) log("info", "ntfy is answering again");
+        this.failing = false;
+      } catch (error) {
+        if (error instanceof Refused || Date.now() - item.at > GIVE_UP_MS) {
+          log("error", `Alert dropped, "${item.notice.title}":`, error);
+          this.queue.shift();
+          continue;
+        }
+        if (!this.failing) log("warn", "Could not reach ntfy, will keep trying:", error);
+        this.failing = true;
+        this.retry = setTimeout(() => void this.flush(), RETRY_MS);
+        return;
+      }
+    }
+  }
+
+  private async publish(notice: Notice): Promise<void> {
+    const settings = this.settings;
+    if (!settings) throw new Refused("Alerts are not set up");
+    const down = notice.kind === "down";
+    const response = await this.fetcher(`${settings.url.replace(/\/+$/, "")}/`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(settings.token ? { authorization: `Bearer ${settings.token}` } : {}),
+      },
+      body: JSON.stringify({
+        topic: settings.topic,
+        title: notice.title,
+        message: notice.message,
+        priority: down ? 4 : 3,
+        tags: [down ? "rotating_light" : "white_check_mark"],
+        ...(this.link ? { click: this.link } : {}),
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    if (response.ok) return;
+    const message = `ntfy answered ${response.status}`;
+    // Asking again will not change a refusal, but a busy or broken server may recover.
+    if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+      throw new Refused(
+        response.status === 401 || response.status === 403
+          ? `${message}; check alerts.ntfy.token`
+          : message,
+      );
+    }
+    throw new Error(message);
+  }
+}
+
+class Refused extends Error {
+  override name = "Refused";
+}

@@ -240,6 +240,9 @@ export class ContainerCollector {
       state,
       health: parseHealth(entry.Status),
       exitCode: exit ? Number(exit[1]) : state === "exited" ? (inspected?.ExitCode ?? null) : null,
+      oomKilled: state === "exited" && inspected?.OOMKilled === true,
+      muted:
+        override?.alerts !== undefined ? !override.alerts : labels["dotdash.alerts"] === "false",
       startedAt: parseTime(inspected?.StartedAt),
       finishedAt: parseTime(inspected?.FinishedAt),
       createdAt: entry.Created * 1000,

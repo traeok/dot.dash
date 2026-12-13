@@ -534,6 +534,8 @@ export class DemoSource implements MachineSource {
         state: c.state,
         health: live ? c.health : null,
         exitCode: c.exitCode,
+        oomKilled: false,
+        muted: false,
         startedAt: c.startedAt,
         finishedAt: c.finishedAt,
         createdAt: c.startedAt - 86_400_000,
