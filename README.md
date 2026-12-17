@@ -23,7 +23,8 @@ only people on your tailnet can reach it.
 - **More machines** in the same dashboard, [side by side](docs/screenshot-machines.jpg)
   or one at a time, each read from a dot.dash running there
 - **No database, no accounts, no telemetry.** One process, one optional YAML
-  file, and history that lives in memory
+  file, and history that lives in memory. All it writes to disk is one small
+  state file, and only once [alerts](#alerts) are set up
 
 There is a [light theme](docs/screenshot-light.jpg) too, and the layout folds
 down to a tablet and a phone.
