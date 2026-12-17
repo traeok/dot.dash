@@ -250,6 +250,7 @@ describe("containers", () => {
   test("Docker not answering for half a minute is one alert, then one when it is back", () => {
     const { alerts, inbox, after } = setup();
     const down = { available: false, error: "Cannot connect to the Docker socket" };
+    alerts.containers("studio", UP, [container("app")]);
     alerts.containers("studio", down, []);
     after(15_000);
     alerts.containers("studio", down, []);
@@ -262,6 +263,83 @@ describe("containers", () => {
     alerts.containers("studio", UP, [container("app")]);
     expect(inbox.take()).toEqual([
       "up: Docker on studio is back. Answering again. Down for 46 seconds.",
+    ]);
+  });
+
+  test("a machine without Docker says nothing, however long it lasts", () => {
+    const { alerts, inbox, after } = setup();
+    const none = { available: false, error: "Cannot connect to the Docker socket" };
+    for (const wait of [0, 31_000, 3_600_000, 86_400_000]) {
+      after(wait);
+      alerts.containers("studio", none, []);
+      alerts.containers("trexbox", none, []);
+      expect(inbox.take()).toEqual([]);
+    }
+  });
+
+  test("Docker counts as down only once it has answered since the start", () => {
+    const { alerts, inbox, after } = setup();
+    const down = { available: false, error: "Cannot connect to the Docker socket" };
+    alerts.containers("studio", down, []);
+    after(300_000);
+    alerts.containers("studio", UP, []);
+    expect(inbox.take()).toEqual([]);
+    after(60_000);
+    alerts.containers("studio", down, []);
+    after(29_000);
+    alerts.containers("studio", down, []);
+    expect(inbox.take()).toEqual([]);
+    after(2_000);
+    expect(inbox.take()).toEqual([
+      "down: Docker on studio is not answering. Cannot connect to the Docker socket",
+    ]);
+    after(600_000);
+    alerts.containers("studio", down, []);
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("studio", UP, []);
+    expect(inbox.take()).toEqual([
+      "up: Docker on studio is back. Answering again. Down for 11 minutes.",
+    ]);
+  });
+
+  test("a Docker alert open before a restart is not sent again, and still recovers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+    dirs.push(dir);
+    const path = join(dir, "alerts-state.json");
+    const down = { available: false, error: "Cannot connect to the Docker socket" };
+    const first = setup(undefined, path);
+    first.alerts.containers("studio", UP, []);
+    first.alerts.containers("studio", down, []);
+    first.after(31_000);
+    expect(first.inbox.take()).toHaveLength(1);
+
+    // Restarted during the outage: Docker has not answered this process yet.
+    const second = setup(undefined, path);
+    second.alerts.containers("studio", down, []);
+    second.after(600_000);
+    second.alerts.containers("studio", down, []);
+    expect(second.inbox.take()).toEqual([]);
+    second.alerts.containers("studio", UP, []);
+    expect(second.inbox.take()).toEqual([
+      "up: Docker on studio is back. Answering again. Down for 10 minutes.",
+    ]);
+    second.alerts.containers("studio", down, []);
+    second.after(31_000);
+    expect(second.inbox.take()).toHaveLength(1);
+  });
+
+  test("while Docker is not answering a container is neither down nor back", () => {
+    const { alerts, inbox, after } = setup();
+    const down = { available: false, error: "Cannot connect to the Docker socket" };
+    alerts.containers("studio", UP, [container("app", { state: "exited", exitCode: 2 })]);
+    inbox.take();
+    alerts.containers("studio", UP, [container("app")]);
+    alerts.containers("studio", down, []);
+    after(20_000);
+    alerts.containers("studio", down, []);
+    after(25_000);
+    expect(inbox.take()).toEqual([
+      "down: Docker on studio is not answering. Cannot connect to the Docker socket",
     ]);
   });
 });
