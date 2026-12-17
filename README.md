@@ -319,6 +319,24 @@ so restarting dot.dash or editing the config does not send them again. Notices
 that have not been delivered yet are kept there too, so they still go out, in
 order, if dot.dash restarts while ntfy cannot be reached.
 
+dot.dash has to be able to write in that directory. Where it cannot, as with a
+read-only config directory or the image's `/config` mounted `:ro`, set
+`DOTDASH_STATE` to the path of the file in a place it can write to. In a
+container that place should be a volume, so the file outlasts the container:
+
+```yaml
+services:
+  dotdash:
+    environment:
+      DOTDASH_STATE: /state/alerts-state.json
+    volumes:
+      - ./config:/config:ro
+      - ./state:/state
+```
+
+A file that cannot be saved is one warning in the log, and open alerts are then
+sent again after a restart.
+
 A notice that cannot be delivered is tried again every 30 seconds, for up to
 six hours from when it was raised; at most 200 wait at a time, and the oldest
 make room after that. A redirect is not a delivery: the notice waits, and the
@@ -367,6 +385,7 @@ through ntfy.sh; the phone fetches the text from your server.
 | `DOTDASH_HOST`        | `127.0.0.1`                   | Address to listen on                                |
 | `DOTDASH_PORT`        | `7070`                        | Port to listen on                                   |
 | `DOTDASH_CONFIG`      | `config/dotdash.yaml`         | Config file (`/config/dotdash.yaml` in the image)   |
+| `DOTDASH_STATE`       | next to the config file       | Alerts state file, when that directory is read-only |
 | `DOTDASH_HOST_ROOT`   | empty                         | Where the host's `/` is mounted inside a container  |
 | `DOCKER_HOST`         | `unix:///var/run/docker.sock` | Engine API: a unix socket, `tcp://` or `http://`    |
 | `DOTDASH_AGENT_TOKEN` | empty                         | Turns on the agent endpoints for another dot.dash   |

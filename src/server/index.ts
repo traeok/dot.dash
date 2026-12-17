@@ -1,5 +1,5 @@
 import { existsSync, watch } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 import { Alerts, Ntfy } from "./alerts";
 import { createApp } from "./app";
 import { type Config, ConfigError, loadConfig, readEnv } from "./config";
@@ -9,9 +9,7 @@ import { VERSION } from "./version";
 
 const env = readEnv();
 // Long-lived, so open alerts and undelivered notices outlast a config reload.
-const alerts = env.demo
-  ? null
-  : new Alerts(new Ntfy(), join(dirname(env.configPath), "alerts-state.json"));
+const alerts = env.demo ? null : new Alerts(new Ntfy(), env.statePath);
 
 async function readConfig(): Promise<Config> {
   try {
