@@ -168,7 +168,9 @@ config file, which wins over labels. A container with no `url` links to its
 first published TCP port unless you set `containers.portLinks: false`. A `url`
 can be any address, an app link included, except one that runs script
 (`javascript:`, `data:` or `vbscript:`): the config file refuses it, and on a
-label it is ignored with a warning in the log.
+label it is ignored with a warning in the log. The config file also refuses a
+`url` with its `http://` left off, such as `localhost:8080`, for a container or
+a service: that link would go nowhere.
 
 [di]: https://github.com/homarr-labs/dashboard-icons
 

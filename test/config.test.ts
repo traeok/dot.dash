@@ -185,6 +185,61 @@ describe("parseConfig", () => {
     }
   });
 
+  // `localhost:8080` parses as an address: its scheme is `localhost:`. A browser cannot open it.
+  test("a link written without its http:// is refused, and the message says what to write", () => {
+    const service = (url: string, check = "tcp: nas.lan:445") =>
+      `services:\n  - name: App\n    url: ${JSON.stringify(url)}\n    ${check}\n`;
+    const override = (url: string) =>
+      `containers:\n  overrides:\n    app:\n      url: ${JSON.stringify(url)}\n`;
+    const fix = "write the whole address, as in http://localhost:8080";
+
+    for (const url of [
+      "localhost:8080",
+      "nas.lan:8080",
+      "nas.lan:8080/path",
+      "nas:32400/web",
+      "localhost:8080?tab=1",
+      "localhost:8080#top",
+      " localhost:8080",
+      "http:host",
+      "https:/host",
+      "HTTP:host",
+    ]) {
+      for (const source of [service(url), service(url, "check: https://app.example/health")]) {
+        expect([url, refusal(source)]).toEqual([url, expect.stringContaining("services[0].url")]);
+        expect([url, refusal(source)]).toEqual([url, expect.stringContaining(fix)]);
+      }
+      expect([url, refusal(override(url))]).toEqual([
+        url,
+        expect.stringContaining("containers.overrides.app.url"),
+      ]);
+      expect([url, refusal(override(url))]).toEqual([url, expect.stringContaining(fix)]);
+    }
+
+    // A whole address stays, and so does a link that opens an app, writes a mail or dials.
+    for (const url of [
+      "https://app.example",
+      "http://localhost:8080",
+      "http://nas.lan:8080/path",
+      "obsidian://open",
+      "tg://resolve?domain=x",
+      "mailto:someone@app.example",
+      "tel:5551234",
+      "sms:5551234",
+    ]) {
+      expect(parse(service(url)).services[0]?.url).toBe(url);
+      expect(parse(override(url)).containers.overrides.app?.url).toBe(url);
+    }
+
+    // A link that would run script keeps the message it had, and gets no advice to add http://.
+    for (const url of ["javascript:alert(1)", "javascript:1", "data:text/html,x", "vbscript:x"]) {
+      for (const source of [service(url), override(url)]) {
+        expect(refusal(source)).toContain("a link cannot be a javascript:, data: or vbscript:");
+        expect(refusal(source)).not.toContain(fix);
+      }
+    }
+  });
+
   test("durations accept units and are kept within bounds", () => {
     const config = parse("sample:\n  interval: 500ms\n  history: 30m\n");
     expect(config.sample).toEqual({ interval: 1000, history: 1_800_000 });

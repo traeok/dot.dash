@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { containerLink, serviceLink } from "../src/client/lib/status";
-import { isUnsafeLink } from "../src/shared/links";
+import { isIncompleteLink, isUnsafeLink } from "../src/shared/links";
 import type { ContainerInfo, MachineState, ServiceState } from "../src/shared/types";
 
 // A browser drops leading spaces and embedded tabs and newlines before it reads the scheme.
@@ -35,6 +35,66 @@ describe("isUnsafeLink", () => {
   test("a value that is not an absolute address is left alone", () => {
     for (const url of ["", "/grafana", "nas.lan", "javascript", "java script:alert(1)"]) {
       expect([url, isUnsafeLink(url)]).toEqual([url, false]);
+    }
+  });
+});
+
+describe("isIncompleteLink", () => {
+  test("a host and a port with the http:// left off is incomplete", () => {
+    for (const url of [
+      "localhost:8080",
+      "nas.lan:8080",
+      "nas.lan:8080/path",
+      "nas:32400/web",
+      "localhost:8080/",
+      "localhost:8080?tab=1",
+      "localhost:8080#top",
+      "LOCALHOST:8080",
+      // A name with a dot in it is a host, whatever it starts with.
+      "tel.lan:8080",
+    ]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, true]);
+    }
+  });
+
+  test("so is http: or https: without the two slashes", () => {
+    for (const url of ["http:host", "https:/host", "http:nas.lan:8080", "HTTP:host", "https:"]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, true]);
+    }
+  });
+
+  test("it is read the way a browser reads it, without the spaces around it or the tabs in it", () => {
+    for (const url of [" localhost:8080", "localhost:8080\n", "local\thost:8080", " http:host"]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, true]);
+    }
+  });
+
+  test("a whole address is not, nor is an app link", () => {
+    for (const url of [
+      ...KEPT,
+      "http://localhost:8080",
+      "HTTPS://app.example",
+      "tg://resolve?domain=x",
+      "obsidian://open?vault=notes",
+      // More than a port follows the colon.
+      "app:8080:x",
+      "app:8080x",
+      "app:open",
+    ]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, false]);
+    }
+  });
+
+  // `tel:5551234` reads like a host and a port. These two schemes are known by name.
+  test("a phone number after tel: or sms: is not a port", () => {
+    for (const url of ["tel:5551234", "sms:5551234", "TEL:5551234", "tel:911", "tel:+15551234"]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, false]);
+    }
+  });
+
+  test("a value that has no colon, or that is not an address at all, is left alone", () => {
+    for (const url of ["", "/grafana", "nas.lan", "localhost", "192.168.1.20:8080"]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, false]);
     }
   });
 });
