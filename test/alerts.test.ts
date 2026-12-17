@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -397,5 +397,46 @@ describe("Ntfy", () => {
     await ntfy.flush();
     expect(calls).toHaveLength(3);
     ntfy.stop();
+  });
+
+  test("a redirect is not a delivery: the notice waits until the address is right", async () => {
+    const seen: string[] = [];
+    // Answers the way a web server in front of ntfy does when the address is not quite right.
+    const standIn = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        seen.push(`${request.method} ${path}`);
+        if (path === "/old/")
+          return new Response(null, { status: 301, headers: { location: "/" } });
+        return request.method === "POST"
+          ? Response.json({ id: "abc", event: "message" })
+          : new Response("<html>the ntfy web app</html>");
+      },
+    });
+    const origin = `http://127.0.0.1:${standIn.port}`;
+    const at = (url: string) =>
+      parseConfig(`alerts:\n  ntfy:\n    url: ${url}\n    topic: dotdash\n`, "/c", {}).alerts;
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line) => void warnings.push(line));
+    const ntfy = new Ntfy();
+    try {
+      ntfy.configure(at(`${origin}/old`));
+      ntfy.send({ kind: "down", title: "atlas is unreachable", message: "No answer" });
+      await ntfy.flush();
+      expect(seen).toEqual(["POST /old/"]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`ntfy answered 301, a redirect to ${origin}/`);
+      expect(warnings[0]).toContain("set alerts.ntfy.url to the final address");
+
+      ntfy.configure(at(origin));
+      await ntfy.flush();
+      expect(seen).toEqual(["POST /old/", "POST /"]);
+    } finally {
+      ntfy.stop();
+      warn.mockRestore();
+      await standIn.stop(true);
+    }
   });
 });

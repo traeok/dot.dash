@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ContainerInfo, DockerStatus, ServiceState } from "../shared/types";
 import type { AlertsConfig, Config, MachineConfig } from "./config";
-import { globToRegExp, log } from "./util";
+import { errorMessage, globToRegExp, log } from "./util";
 
 /**
  * Down alerts. Every machine, Docker engine, container and service the
@@ -413,7 +413,8 @@ export class Ntfy implements Notifier {
   private queue: { notice: Notice; at: number }[] = [];
   private pending: Promise<void> | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private failing = false;
+  /** Why the last attempt failed, so the log says it once and again only when it changes. */
+  private failing: string | null = null;
 
   constructor(private readonly fetcher: typeof fetch = fetch) {}
 
@@ -449,15 +450,17 @@ export class Ntfy implements Notifier {
         await this.publish(item.notice);
         this.queue.shift();
         if (this.failing) log("info", "ntfy is answering again");
-        this.failing = false;
+        this.failing = null;
       } catch (error) {
         if (error instanceof Refused || Date.now() - item.at > GIVE_UP_MS) {
           log("error", `Alert dropped, "${item.notice.title}":`, error);
           this.queue.shift();
           continue;
         }
-        if (!this.failing) log("warn", "Could not reach ntfy, will keep trying:", error);
-        this.failing = true;
+        const reason = errorMessage(error);
+        if (this.failing !== reason)
+          log("warn", "Could not deliver to ntfy, will keep trying:", reason);
+        this.failing = reason;
         this.retry = setTimeout(() => void this.flush(), RETRY_MS);
         return;
       }
@@ -468,8 +471,11 @@ export class Ntfy implements Notifier {
     const settings = this.settings;
     if (!settings) throw new Refused("Alerts are not set up");
     const down = notice.kind === "down";
-    const response = await this.fetcher(`${settings.url.replace(/\/+$/, "")}/`, {
+    const url = `${settings.url.replace(/\/+$/, "")}/`;
+    const response = await this.fetcher(url, {
       method: "POST",
+      // Followed, a redirect turns the POST into a GET, and its 200 would pass for a delivery.
+      redirect: "manual",
       headers: {
         "content-type": "application/json",
         ...(settings.token ? { authorization: `Bearer ${settings.token}` } : {}),
@@ -487,6 +493,12 @@ export class Ntfy implements Notifier {
     await response.body?.cancel();
     if (response.ok) return;
     const message = `ntfy answered ${response.status}`;
+    if (response.status >= 300 && response.status < 400) {
+      // Kept and tried again, so the notice goes out once the address is put right.
+      throw new Error(
+        `${message}, a redirect${redirectTarget(response, url)}; set alerts.ntfy.url to the final address`,
+      );
+    }
     // Asking again will not change a refusal, but a busy or broken server may recover.
     if (response.status >= 400 && response.status < 500 && response.status !== 429) {
       throw new Refused(
@@ -496,6 +508,17 @@ export class Ntfy implements Notifier {
       );
     }
     throw new Error(message);
+  }
+}
+
+/** " to https://…" for the log, or nothing when the reply does not say where. */
+function redirectTarget(response: Response, from: string): string {
+  const location = response.headers.get("location");
+  if (!location) return "";
+  try {
+    return ` to ${new URL(location, from).href}`;
+  } catch {
+    return ` to ${location}`;
   }
 }
 
