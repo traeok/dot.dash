@@ -48,7 +48,7 @@ export interface AlertSink {
 
 interface Reading {
   failing: boolean;
-  /** What it is about, as a notice names it: "studio", "Jellyfin on trexbox". */
+  /** What it is about, as a notice names it: "nas", "Jellyfin on atlas". */
   subject: string;
   /** What became of it: "is unreachable", "is back". */
   what: string;

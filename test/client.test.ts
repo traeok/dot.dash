@@ -107,11 +107,11 @@ describe("series", () => {
 
 describe("every machine", () => {
   test("opens on all of them, unless there is one or one was chosen", () => {
-    expect(resolveView(["studio", "tnix"], null)).toBe(ALL_MACHINES);
-    expect(resolveView(["studio", "tnix"], ALL_MACHINES)).toBe(ALL_MACHINES);
-    expect(resolveView(["studio", "tnix"], "tnix")).toBe("tnix");
-    expect(resolveView(["studio", "tnix"], "gone")).toBe(ALL_MACHINES);
-    expect(resolveView(["studio"], ALL_MACHINES)).toBe("studio");
+    expect(resolveView(["nas", "pi"], null)).toBe(ALL_MACHINES);
+    expect(resolveView(["nas", "pi"], ALL_MACHINES)).toBe(ALL_MACHINES);
+    expect(resolveView(["nas", "pi"], "pi")).toBe("pi");
+    expect(resolveView(["nas", "pi"], "gone")).toBe(ALL_MACHINES);
+    expect(resolveView(["nas"], ALL_MACHINES)).toBe("nas");
     expect(resolveView([], null)).toBeNull();
   });
 
