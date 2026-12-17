@@ -58,6 +58,12 @@ const duration = (fallback: string, min: number, max: number) =>
 
 const optionalText = z.string().trim().min(1).optional();
 
+/**
+ * A URL that is fetched or opened over HTTP. Plain `z.url()` takes anything with a scheme,
+ * and `localhost:8080` has one: `localhost:`.
+ */
+const webUrl = z.url({ protocol: /^https?$/, error: "use an http:// or https:// address" });
+
 const MachineSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/i, "use letters, digits, - and _"),
   name: optionalText,
@@ -169,14 +175,14 @@ const ConfigSchema = z.strictObject({
       /** A self-hosted ntfy server to publish to. Alerts are off until this is set. */
       ntfy: z
         .strictObject({
-          url: z.url(),
+          url: webUrl,
           topic: z.string().regex(/^[\w-]{1,64}$/, "use letters, digits, - and _"),
           /** An access token, for a server that does not let anyone publish. */
           token: optionalText,
         })
         .optional(),
       /** Where tapping a notification goes, usually this dashboard's address. */
-      link: z.url().optional(),
+      link: webUrl.optional(),
       /** How long a machine has to go unanswered before it counts as down. */
       offlineAfter: duration("1m", 10_000, 3_600_000),
     })

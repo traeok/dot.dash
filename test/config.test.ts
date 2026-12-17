@@ -62,6 +62,39 @@ describe("parseConfig", () => {
     });
   });
 
+  test("the ntfy server and the alert link have to be http:// or https:// addresses", () => {
+    const withNtfy = (url: string) => `alerts:\n  ntfy:\n    url: "${url}"\n    topic: dotdash\n`;
+    const withLink = (url: string) => `alerts:\n  link: "${url}"\n`;
+    const message = (source: string) => {
+      try {
+        parse(source);
+      } catch (error) {
+        if (error instanceof ConfigError) return error.message;
+        throw error;
+      }
+      return "accepted";
+    };
+
+    // Each of these parses as a URL: `localhost:8080` has the scheme `localhost:`.
+    for (const url of ["localhost:8080", "ftp://ntfy.example"]) {
+      expect(message(withNtfy(url))).toContain("alerts.ntfy.url");
+      expect(message(withNtfy(url))).toContain("use an http:// or https:// address");
+      expect(message(withLink(url))).toContain("alerts.link");
+      expect(message(withLink(url))).toContain("use an http:// or https:// address");
+    }
+
+    for (const url of [
+      "http://ntfy.example",
+      "https://ntfy.example",
+      "http://localhost:8080",
+      "http://192.168.1.20:8080/ntfy/",
+      "HTTPS://ntfy.example",
+    ]) {
+      expect(parse(withNtfy(url)).alerts.ntfy?.url).toBe(url);
+      expect(parse(withLink(url)).alerts.link).toBe(url);
+    }
+  });
+
   test("durations accept units and are kept within bounds", () => {
     const config = parse("sample:\n  interval: 500ms\n  history: 30m\n");
     expect(config.sample).toEqual({ interval: 1000, history: 1_800_000 });
