@@ -61,6 +61,7 @@ export class LocalSource implements MachineSource {
   private dockerVersion: string | null = null;
   private dockerDownSince = 0;
   private pollingContainers = false;
+  private stopped = false;
 
   constructor(
     machine: MachineConfig,
@@ -76,12 +77,12 @@ export class LocalSource implements MachineSource {
     const interval = this.config.sample.interval;
 
     void (async () => {
-      this.collector = new ContainerCollector(
-        this.docker,
-        this.config.containers,
-        await detectSelfId(),
-      );
+      const selfId = await detectSelfId();
+      if (this.stopped) return;
+      this.collector = new ContainerCollector(this.docker, this.config.containers, selfId);
       await this.system.sample().catch(() => {});
+      // Stopped while starting: timers set now would never be cleared.
+      if (this.stopped) return;
       this.stops.push(
         every(interval, () => this.sampleSystem(), false),
         every(Math.max(interval * 2, 4000), () => this.pollContainers()),
@@ -91,6 +92,7 @@ export class LocalSource implements MachineSource {
   }
 
   stop(): void {
+    this.stopped = true;
     for (const stop of this.stops) stop();
     this.stops = [];
     this.system.stop();
@@ -102,29 +104,34 @@ export class LocalSource implements MachineSource {
 
   private async sampleSystem(): Promise<void> {
     const sample = await this.system.sample();
+    if (this.stopped) return;
     if (sample.t - this.fsAt > 30_000) {
       this.fs = await this.system.filesystems();
       this.fsAt = sample.t;
     }
     if (!this.info) await this.refreshInfo();
+    if (this.stopped) return;
     this.emit({ type: "sys", info: this.info, sample, fs: this.fs });
     this.emit({ type: "status", online: true, error: null });
   }
 
   private async pollContainers(): Promise<void> {
-    if (!this.collector || this.pollingContainers) return;
+    if (!this.collector || this.pollingContainers || this.stopped) return;
     // While Docker is unreachable, ask again every 15 seconds rather than every tick.
     if (this.dockerDownSince && Date.now() - this.dockerDownSince < 15_000) return;
     this.pollingContainers = true;
     try {
       const containers = await this.collector.poll();
+      if (this.stopped) return;
       if (this.dockerVersion === null) {
         this.dockerVersion = await this.docker.version().catch(() => null);
         if (this.info) this.info = { ...this.info, docker: this.dockerVersion };
       }
+      if (this.stopped) return;
       this.dockerDownSince = 0;
       this.emit({ type: "ctr", docker: { available: true, error: null }, containers });
     } catch (error) {
+      if (this.stopped) return;
       if (!this.dockerDownSince) log("warn", "Docker unavailable:", error);
       this.dockerDownSince = Date.now();
       this.dockerVersion = null;
@@ -153,6 +160,8 @@ export class RemoteSource implements MachineSource {
   private emit: (event: SourceEvent) => void = () => {};
   private lastSampleAt = 0;
   private wasOnline: boolean | null = null;
+  /** Aborted by stop(), which also hangs up on a poll still in flight. */
+  private readonly stopping = new AbortController();
 
   constructor(
     private readonly machine: MachineConfig,
@@ -172,16 +181,27 @@ export class RemoteSource implements MachineSource {
 
   stop(): void {
     this.stopLoop?.();
+    this.stopping.abort();
+  }
+
+  private get stopped(): boolean {
+    return this.stopping.signal.aborted;
   }
 
   private async poll(): Promise<void> {
+    if (this.stopped) return;
     try {
       const response = await fetch(`${this.base}/api/agent/state`, {
         headers: this.headers(),
-        signal: AbortSignal.timeout(Math.max(this.interval * 2, 5000)),
+        signal: AbortSignal.any([
+          this.stopping.signal,
+          AbortSignal.timeout(Math.max(this.interval * 2, 5000)),
+        ]),
       });
+      if (this.stopped) return;
       if (!response.ok) throw new Error(await failureText(response));
       const state = (await response.json()) as AgentState;
+      if (this.stopped) return;
       if (this.wasOnline !== true) {
         this.wasOnline = true;
         this.emit({ type: "status", online: true, error: null });
@@ -194,6 +214,8 @@ export class RemoteSource implements MachineSource {
       }
       this.emit({ type: "ctr", docker: state.docker, containers: state.containers });
     } catch (error) {
+      // Stopped while the request was out: whatever came of it is not to be reported.
+      if (this.stopped) return;
       if (this.wasOnline !== false) log("warn", `Machine ${this.machine.id} unreachable:`, error);
       this.wasOnline = false;
       this.emit({ type: "status", online: false, error: describeRemoteFailure(error) });
