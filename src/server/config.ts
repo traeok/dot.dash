@@ -64,13 +64,15 @@ const optionalText = z.string().trim().min(1).optional();
  */
 const webUrl = z.url({ protocol: /^https?$/, error: "use an http:// or https:// address" });
 
+const passes = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
+
 const MachineSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/i, "use letters, digits, - and _"),
   name: optionalText,
   /** Hostname used to link published ports. */
   host: optionalText,
   /** Address of another dot.dash to read this machine from. Leave out for the local machine. */
-  url: z.url().optional(),
+  url: webUrl.optional(),
   token: optionalText,
   /** Show only these mount points in the storage tile. */
   mounts: z.array(z.string()).optional(),
@@ -95,7 +97,7 @@ const ServiceSchema = z
     name: z.string().trim().min(1),
     /** Where a click goes, and what is checked unless `check` or `tcp` says otherwise. */
     url: z.url().optional(),
-    check: z.url().optional(),
+    check: webUrl.optional(),
     tcp: z
       .string()
       .regex(/^[^\s:]+:\d+$|^\[[0-9a-f:]+\]:\d+$/i, "use host:port")
@@ -112,7 +114,14 @@ const ServiceSchema = z
     /** Set to false to leave this service out of alerts. */
     alerts: z.boolean().optional(),
   })
-  .refine((s) => s.url || s.check || s.tcp, { message: "needs one of url, check or tcp" });
+  .refine((s) => s.url || s.check || s.tcp, { message: "needs one of url, check or tcp" })
+  // With neither `check` nor `tcp`, the url is what the HTTP check fetches. A value that is
+  // no URL at all has its own message already.
+  .refine((s) => s.check || s.tcp || !passes(z.url(), s.url) || passes(webUrl, s.url), {
+    path: ["url"],
+    message:
+      "an address that is checked has to be http:// or https://; use one, or set check or tcp",
+  });
 
 const OverrideSchema = z.strictObject({
   name: optionalText,
