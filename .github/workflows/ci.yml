@@ -9,9 +9,10 @@ permissions:
   contents: read
 
 # A newer push to the same pull request replaces the run in progress.
-# Runs on main are never cancelled.
+# On main every commit gets its own group, so its run is never cancelled:
+# in a shared group a run still waiting is dropped when a newer one arrives.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
