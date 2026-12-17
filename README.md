@@ -270,6 +270,11 @@ Docker says the kernel killed it for memory. A container that crashes and is
 restarted over and over is one alert, since it is only back once it stays up.
 While a machine is not answering, nothing is said about its containers.
 
+Docker only counts as down on a machine where it has answered since dot.dash
+started, so a machine without Docker stays quiet. The price is that Docker
+already being down when dot.dash starts goes unreported, unless its alert was
+open from before.
+
 Turn alerts off where you do not want them:
 
 ```yaml

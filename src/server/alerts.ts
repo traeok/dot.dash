@@ -170,6 +170,8 @@ export class Alerts implements AlertSink {
   private open = new Map<string, OpenAlert>();
   private machines = new Map<string, MachineAlerts>();
   private services = new Map<string, boolean>();
+  /** Machines whose Docker has answered since this process started; never saved. */
+  private answered = new Set<string>();
   private enabled = false;
   private offlineAfter = 60_000;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -244,19 +246,24 @@ export class Alerts implements AlertSink {
     if (!this.enabled || !settings?.containers) return;
     const { name } = settings;
     if (!docker.available) {
-      this.observe(
-        `docker:${id}`,
-        {
-          failing: true,
-          subject: `Docker on ${name}`,
-          what: "is not answering",
-          message: docker.error ?? "No answer from the Docker engine",
-        },
-        DOCKER_RULE,
-      );
+      // A machine with no Docker never answers, and that is not an outage. An alert
+      // left open by an earlier run stays open untouched until Docker answers.
+      if (this.answered.has(id)) {
+        this.observe(
+          `docker:${id}`,
+          {
+            failing: true,
+            subject: `Docker on ${name}`,
+            what: "is not answering",
+            message: docker.error ?? "No answer from the Docker engine",
+          },
+          DOCKER_RULE,
+        );
+      }
       for (const key of this.keys(`container:${id}:`)) this.hold(key);
       return;
     }
+    this.answered.add(id);
     this.observe(
       `docker:${id}`,
       { failing: false, subject: `Docker on ${name}`, what: "is back", message: "Answering again" },
