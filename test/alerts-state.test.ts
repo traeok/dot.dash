@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Alerts, type Notice, type Notifier } from "../src/server/alerts";
@@ -150,5 +150,61 @@ describe("a state file that cannot be written", () => {
     service("App", false);
     service("NAS", true);
     expect(failures()).toHaveLength(2);
+  });
+});
+
+describe("what the state file holds", () => {
+  test("an open alert is its key and when it started failing, nothing else", () => {
+    const path = join(scratch(), "alerts-state.json");
+    const { service } = start(path);
+    service("App", false);
+    expect(saved(path)).toEqual({ open: { "service:app": { since: 1_000_000 } }, outbox: [] });
+  });
+
+  test("a file that still has firedAt loads, and is written back without it", () => {
+    const path = join(scratch(), "alerts-state.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        open: { "service:app": { since: 400_000, firedAt: 400_500 } },
+        outbox: [],
+      }),
+    );
+    const { inbox, service, clock } = start(path);
+    expect(warnings).toEqual([]);
+    // Open from before, so not said again.
+    service("App", false);
+    expect(inbox.take()).toEqual([]);
+    service("NAS", false);
+    expect(inbox.take()).toHaveLength(1);
+    expect(saved(path)).toEqual({
+      open: { "service:app": { since: 400_000 }, "service:nas": { since: 1_000_000 } },
+      outbox: [],
+    });
+    // What it was kept for still works: the recovery says how long it was down.
+    clock.t += 60_000;
+    service("App", true);
+    expect(inbox.take()).toEqual([
+      "up: App is back up. Answering again in 12 ms. Down for 11 minutes.",
+    ]);
+  });
+
+  test("the older format, the open alerts alone, still loads", () => {
+    const path = join(scratch(), "alerts-state.json");
+    writeFileSync(
+      path,
+      `${JSON.stringify({ "service:app": { since: 400_000, firedAt: 400_000 } }, null, 2)}\n`,
+    );
+    const { inbox, service, clock } = start(path);
+    expect(warnings).toEqual([]);
+    service("App", false);
+    expect(inbox.take()).toEqual([]);
+    clock.t += 60_000;
+    service("App", true);
+    expect(inbox.take()).toEqual([
+      "up: App is back up. Answering again in 12 ms. Down for 11 minutes.",
+    ]);
+    expect(saved(path)).toEqual({ open: {}, outbox: [] });
+    expect(existsSync(`${path}.tmp`)).toBe(false);
   });
 });

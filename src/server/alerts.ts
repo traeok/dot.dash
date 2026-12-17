@@ -74,7 +74,6 @@ interface Tracked {
 interface OpenAlert {
   /** When it started failing. */
   since: number;
-  firedAt: number;
 }
 
 /** Docker has to stay unanswering this long; one slow reply is not an outage. */
@@ -378,7 +377,7 @@ export class Alerts implements AlertSink {
     const { reading, rule, since } = tracked;
     const open = this.open.get(key);
     if (reading.failing && !open && now - since >= rule.fireAfter) {
-      this.open.set(key, { since, firedAt: now });
+      this.open.set(key, { since });
       this.notifier.send({
         kind: "down",
         title: `${reading.subject} ${reading.what}`,
@@ -405,7 +404,8 @@ export class Alerts implements AlertSink {
       const current = Array.isArray(saved.outbox);
       const open = (current ? (saved.open ?? {}) : saved) as Record<string, OpenAlert | null>;
       for (const [key, alert] of Object.entries(open)) {
-        if (typeof alert?.since === "number") this.open.set(key, alert);
+        // Only what is still used is taken, so what an older version wrote goes with the next save.
+        if (typeof alert?.since === "number") this.open.set(key, { since: alert.since });
       }
       if (current) this.notifier.restore((saved.outbox as unknown[]).filter(isQueued));
     } catch {
