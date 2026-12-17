@@ -540,6 +540,281 @@ describe("Ntfy", () => {
     ntfy.stop();
   });
 
+  describe("a notice delivered late", () => {
+    const MINUTE = 60_000;
+    const HOUR = 60 * MINUTE;
+    const RAISED = 1_000_000;
+    const down: Notice = {
+      kind: "down",
+      title: "Router is down",
+      message: "Failed 2 checks in a row: Timed out",
+    };
+    const back: Notice = {
+      kind: "up",
+      title: "Router is back up",
+      message: "Answering again in 12 ms. Down for 15 seconds.",
+    };
+
+    /** A sender on a clock that moves only when told to; `statuses` are ntfy's answers in turn. */
+    function sender(statuses: number[], clock = { t: RAISED }) {
+      const bodies: Record<string, unknown>[] = [];
+      const fetcher = (async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(null, { status: statuses.shift() ?? 200 });
+      }) as unknown as typeof fetch;
+      const ntfy = new Ntfy(fetcher, () => clock.t);
+      ntfy.configure(settings);
+      return { ntfy, bodies, clock };
+    }
+
+    /** The body ntfy accepts for `notice` when it could not be reached until `ms` after it was raised. */
+    async function deliveredAfter(ms: number, notice = down) {
+      const { ntfy, bodies, clock } = sender([503, 200]);
+      ntfy.send(notice);
+      await ntfy.flush();
+      clock.t += ms;
+      await ntfy.flush();
+      ntfy.stop();
+      expect(bodies).toHaveLength(2);
+      expect(ntfy.outbox()).toEqual([]);
+      return bodies[1];
+    }
+
+    const late = (ago: string, notice = down) =>
+      `${notice.message}\nHappened ${ago} before this arrived.`;
+
+    test("one delivered at once says nothing more", async () => {
+      const { ntfy, bodies } = sender([200]);
+      ntfy.send(down);
+      await ntfy.flush();
+      expect(bodies).toEqual([
+        {
+          topic: "dotdash",
+          title: "Router is down",
+          message: "Failed 2 checks in a row: Timed out",
+          priority: 4,
+          tags: ["rotating_light"],
+          click: "https://atlas.example",
+        },
+      ]);
+    });
+
+    test("59 seconds late it still says nothing more", async () => {
+      expect((await deliveredAfter(59_000))?.message).toBe(down.message);
+      expect((await deliveredAfter(59_999))?.message).toBe(down.message);
+    });
+
+    test("60 seconds late it says 1 minute, and nothing else about it changes", async () => {
+      expect(await deliveredAfter(60_000)).toEqual({
+        topic: "dotdash",
+        title: "Router is down",
+        message: "Failed 2 checks in a row: Timed out\nHappened 1 minute before this arrived.",
+        priority: 4,
+        tags: ["rotating_light"],
+        click: "https://atlas.example",
+      });
+    });
+
+    test("12 minutes late it says 12 minutes", async () => {
+      expect((await deliveredAfter(12 * MINUTE))?.message).toBe(late("12 minutes"));
+    });
+
+    test("exactly an hour late it says 1 hour, with no minutes", async () => {
+      expect((await deliveredAfter(HOUR))?.message).toBe(late("1 hour"));
+    });
+
+    test("2 hours 5 minutes late it says both", async () => {
+      expect((await deliveredAfter(2 * HOUR + 5 * MINUTE))?.message).toBe(
+        late("2 hours 5 minutes"),
+      );
+    });
+
+    test("minutes are whole and rounded down, and one of anything is singular", async () => {
+      const said: Record<string, unknown> = {};
+      for (const [name, ms] of [
+        ["1 minute 59 seconds", 2 * MINUTE - 1_000],
+        ["2 minutes", 2 * MINUTE],
+        ["59 minutes 59 seconds", HOUR - 1_000],
+        ["1 hour 59 seconds", HOUR + 59_000],
+        ["1 hour 1 minute", HOUR + MINUTE],
+        ["3 hours 1 minute 30 seconds", 3 * HOUR + 90_000],
+        ["5 hours 59 minutes 59 seconds", 6 * HOUR - 1_000],
+      ] as const) {
+        said[name] = (await deliveredAfter(ms))?.message;
+      }
+      expect(said).toEqual({
+        "1 minute 59 seconds": late("1 minute"),
+        "2 minutes": late("2 minutes"),
+        "59 minutes 59 seconds": late("59 minutes"),
+        "1 hour 59 seconds": late("1 hour"),
+        "1 hour 1 minute": late("1 hour 1 minute"),
+        "3 hours 1 minute 30 seconds": late("3 hours 1 minute"),
+        "5 hours 59 minutes 59 seconds": late("5 hours 59 minutes"),
+      });
+    });
+
+    test("a recovery says it the same way, and keeps its own priority and tag", async () => {
+      expect(await deliveredAfter(12 * MINUTE, back)).toEqual({
+        topic: "dotdash",
+        title: "Router is back up",
+        message:
+          "Answering again in 12 ms. Down for 15 seconds.\nHappened 12 minutes before this arrived.",
+        priority: 3,
+        tags: ["white_check_mark"],
+        click: "https://atlas.example",
+      });
+    });
+
+    test("one raised without a message is the line alone, with no empty line before it", async () => {
+      const bare: Notice = { kind: "down", title: "Router is down", message: "" };
+      expect((await deliveredAfter(12 * MINUTE, bare))?.message).toBe(
+        "Happened 12 minutes before this arrived.",
+      );
+      expect((await deliveredAfter(59_000, bare))?.message).toBe("");
+    });
+
+    test("one that fails twice carries one line, with the delay of the try that arrives", async () => {
+      const { ntfy, bodies, clock } = sender([503, 503, 200]);
+      const waiting = [{ notice: down, at: RAISED }];
+      ntfy.send(down);
+      await ntfy.flush();
+      expect(ntfy.outbox()).toEqual(waiting);
+      clock.t += 5 * MINUTE;
+      await ntfy.flush();
+      // The try that failed said 5 minutes; none of it stayed with the notice.
+      expect(ntfy.outbox()).toEqual(waiting);
+      clock.t += 7 * MINUTE;
+      await ntfy.flush();
+      ntfy.stop();
+      expect(bodies.map((body) => body.message)).toEqual([
+        down.message,
+        late("5 minutes"),
+        late("12 minutes"),
+      ]);
+      expect(String(bodies[2]?.message).match(/Happened/g)).toHaveLength(1);
+      expect(ntfy.outbox()).toEqual([]);
+      // What was handed in is as it was, too.
+      expect(down.message).toBe("Failed 2 checks in a row: Timed out");
+    });
+
+    /**
+     * dot.dash over a state file, as index.ts puts it together, watching whether
+     * nas answers. `statuses` are ntfy's answers in turn.
+     */
+    function watching(path: string, clock: { t: number }, statuses: number[]) {
+      const run = sender(statuses, clock);
+      const alerts = new Alerts(run.ntfy, path, () => clock.t);
+      alerts.configure(parseConfig(`${NTFY}${MACHINES}`, "/config", {}));
+      return { ...run, alerts };
+    }
+    function stateFile(): string {
+      const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+      dirs.push(dir);
+      return join(dir, "alerts-state.json");
+    }
+    const NAS_DOWN = {
+      notice: {
+        kind: "down",
+        title: "nas is unreachable",
+        message: "No answer for over 1 minute: Connection refused",
+      },
+      at: RAISED + MINUTE,
+    };
+    const NAS_BACK = {
+      notice: {
+        kind: "up",
+        title: "nas is back",
+        message: "Answering again. Down for 6 minutes.",
+      },
+      at: RAISED + 6 * MINUTE,
+    };
+
+    /** nas stops answering and comes back while ntfy answers 503; both notices are left waiting. */
+    async function outage(path: string, clock: { t: number }) {
+      const first = watching(path, clock, [503, 503, 503]);
+      first.alerts.machineStatus("nas", false, "Connection refused");
+      clock.t += MINUTE;
+      first.alerts.tick();
+      await first.ntfy.flush();
+      clock.t += 5 * MINUTE;
+      await first.ntfy.flush();
+      // Raised after a late try of the one before it, and written to the file with it.
+      first.alerts.machineStatus("nas", true, null);
+      await first.ntfy.flush();
+      first.alerts.stop();
+      return first;
+    }
+
+    test("the saved outbox holds each notice as it was raised", async () => {
+      const path = stateFile();
+      const first = await outage(path, { t: RAISED });
+      expect(first.bodies).toHaveLength(3);
+      expect(first.ntfy.outbox()).toEqual([NAS_DOWN, NAS_BACK] as never);
+      expect(JSON.parse(readFileSync(path, "utf8")).outbox).toEqual([NAS_DOWN, NAS_BACK]);
+      expect(readFileSync(path, "utf8")).not.toContain("Happened");
+    });
+
+    test("one restored from the saved outbox after a restart says how late it is", async () => {
+      const path = stateFile();
+      const clock = { t: RAISED };
+      await outage(path, clock);
+
+      clock.t = RAISED + 13 * MINUTE;
+      const second = watching(path, clock, [200, 200]);
+      await second.ntfy.flush();
+      second.alerts.stop();
+      expect(second.bodies.map((body) => [body.title, body.message])).toEqual([
+        [
+          "nas is unreachable",
+          "No answer for over 1 minute: Connection refused\nHappened 12 minutes before this arrived.",
+        ],
+        [
+          "nas is back",
+          "Answering again. Down for 6 minutes.\nHappened 7 minutes before this arrived.",
+        ],
+      ]);
+      expect(JSON.parse(readFileSync(path, "utf8")).outbox).toEqual([]);
+    });
+
+    /** A down and its back raised 15 seconds apart, delivered together `ms` after the down. */
+    async function together(ms: number) {
+      const { ntfy, bodies, clock } = sender([503, 503, 200, 200]);
+      ntfy.send(down);
+      await ntfy.flush();
+      clock.t += 15_000;
+      ntfy.send(back);
+      await ntfy.flush();
+      clock.t = RAISED + ms;
+      await ntfy.flush();
+      ntfy.stop();
+      return bodies.slice(2).map((body) => [body.title, body.message]);
+    }
+
+    test("a down and its back 15 seconds apart arrive in order, each with its own delay", async () => {
+      // 600 and 585 seconds late: whole minutes rounded down tell them apart here.
+      expect(await together(10 * MINUTE)).toEqual([
+        ["Router is down", late("10 minutes")],
+        ["Router is back up", late("9 minutes", back)],
+      ]);
+    });
+
+    test("15 seconds apart is the same minute count when both are past the same minute", async () => {
+      // 615 and 600 seconds late.
+      expect(await together(10 * MINUTE + 15_000)).toEqual([
+        ["Router is down", late("10 minutes")],
+        ["Router is back up", late("10 minutes", back)],
+      ]);
+    });
+
+    test("only the one a minute old says so when the other is younger", async () => {
+      // 70 and 55 seconds late.
+      expect(await together(70_000)).toEqual([
+        ["Router is down", late("1 minute")],
+        ["Router is back up", back.message],
+      ]);
+    });
+  });
+
   test("drops at once what asking again cannot fix, and sends what waits behind it", async () => {
     const errors: string[] = [];
     const error = spyOn(console, "error").mockImplementation((line) => void errors.push(line));
