@@ -315,3 +315,7 @@ that fills the window exactly. Rearrange or resize them under `layout` in the
 config file; the example lists the default arrangement. This is the view of one
 machine; the view of all of them arranges itself. When no services are
 configured, their place is taken by a tile ranking the busiest containers.
+
+## License
+
+dot.dash is released under the [MIT License](LICENSE).
