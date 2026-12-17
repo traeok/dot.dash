@@ -52,6 +52,7 @@ export class Hub {
   private closers = new Set<() => void>();
   private readonly historyCap: number;
   private localId: string | null = null;
+  private stopped = false;
 
   constructor(
     readonly config: Config,
@@ -61,6 +62,7 @@ export class Hub {
     const { interval, history } = config.sample;
     this.historyCap = Math.ceil(history / interval);
     const onService = (service: ServiceState) => {
+      if (this.stopped) return;
       this.broadcast({ type: "svc", service });
       this.alerts?.service(service);
     };
@@ -121,6 +123,9 @@ export class Hub {
   }
 
   stop(): void {
+    // The alert engine outlives this hub. A late report from here would reach it
+    // after the hub that took over, which only passes on changes and so never corrects it.
+    this.stopped = true;
     for (const machine of this.machines.values()) machine.source.stop();
     this.services.stop();
     this.listeners.clear();
@@ -136,6 +141,7 @@ export class Hub {
   }
 
   private ingest(id: string, machine: Machine, event: SourceEvent): void {
+    if (this.stopped) return;
     const { state } = machine;
     if (event.type === "status") {
       if (state.online === event.online && state.error === event.error) return;
