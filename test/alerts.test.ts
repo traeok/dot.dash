@@ -368,6 +368,10 @@ describe("Ntfy", () => {
     return { ntfy, calls };
   }
 
+  /** The title of every notice the server was sent, in order, retries included. */
+  const titles = (calls: { init: RequestInit }[]) =>
+    calls.map((call) => JSON.parse(String(call.init.body)).title as string);
+
   test("publishes JSON with the token, a priority, a tag and the link", async () => {
     const { ntfy, calls } = server([200]);
     ntfy.send({ kind: "down", title: "studio is unreachable", message: "No answer" });
@@ -438,5 +442,42 @@ describe("Ntfy", () => {
       warn.mockRestore();
       await standIn.stop(true);
     }
+  });
+
+  test("retries a 404, a 408 and a 429 like a server error", async () => {
+    const { ntfy, calls } = server([404, 408, 429, 500, 200]);
+    ntfy.send({ kind: "down", title: "a", message: "" });
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await ntfy.flush();
+      expect(calls).toHaveLength(attempt);
+    }
+    // Delivered on the fifth try, so there is nothing left to send.
+    await ntfy.flush();
+    expect(titles(calls)).toEqual(["a", "a", "a", "a", "a"]);
+    ntfy.stop();
+  });
+
+  test("drops at once what asking again cannot fix, and sends what waits behind it", async () => {
+    const errors: string[] = [];
+    const error = spyOn(console, "error").mockImplementation((line) => void errors.push(line));
+    try {
+      for (const status of [400, 401, 403, 413]) {
+        const { ntfy, calls } = server([status, 200]);
+        ntfy.send({ kind: "down", title: "refused", message: "" });
+        ntfy.send({ kind: "down", title: "next", message: "" });
+        await ntfy.flush();
+        await ntfy.flush();
+        expect(titles(calls)).toEqual(["refused", "next"]);
+        ntfy.stop();
+      }
+    } finally {
+      error.mockRestore();
+    }
+    expect(errors.map((line) => line.slice(line.indexOf("Alert dropped")))).toEqual([
+      'Alert dropped, "refused": ntfy answered 400',
+      'Alert dropped, "refused": ntfy answered 401; check alerts.ntfy.token',
+      'Alert dropped, "refused": ntfy answered 403; check alerts.ntfy.token',
+      'Alert dropped, "refused": ntfy answered 413',
+    ]);
   });
 });

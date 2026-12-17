@@ -405,6 +405,12 @@ export class Alerts implements AlertSink {
 const GIVE_UP_MS = 6 * 3_600_000;
 const RETRY_MS = 30_000;
 const MAX_QUEUE = 200;
+/**
+ * Answers that say the request itself is wrong: malformed, not allowed or too
+ * large. Asking again cannot change them, and since notices go out in order,
+ * one that can never be delivered must not hold up those behind it.
+ */
+const REFUSALS = new Set([400, 401, 403, 413]);
 
 /** Publishes notices to a self-hosted ntfy server, retrying while it cannot be reached. */
 export class Ntfy implements Notifier {
@@ -499,8 +505,8 @@ export class Ntfy implements Notifier {
         `${message}, a redirect${redirectTarget(response, url)}; set alerts.ntfy.url to the final address`,
       );
     }
-    // Asking again will not change a refusal, but a busy or broken server may recover.
-    if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+    // Anything else may pass: a busy or restarting server, or a proxy answering 404 in its place.
+    if (REFUSALS.has(response.status)) {
       throw new Refused(
         response.status === 401 || response.status === 403
           ? `${message}; check alerts.ntfy.token`
