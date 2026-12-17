@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { isUnsafeLink } from "../shared/links";
+import { isIncompleteLink, isUnsafeLink } from "../shared/links";
 import type { TileSpec } from "../shared/types";
 import { parseDuration, slugify } from "./util";
 
@@ -65,12 +65,20 @@ const optionalText = z.string().trim().min(1).optional();
  */
 const webUrl = z.url({ protocol: /^https?$/, error: "use an http:// or https:// address" });
 
-/** An address that is only a link in the dashboard. Any scheme will do, bar those that run script. */
+/**
+ * An address that is only a link in the dashboard. Any scheme will do, bar those that run script.
+ * `localhost:8080` has a scheme too, and is a link that goes nowhere: it is refused as a slip.
+ */
 const linkUrl = z
   .url()
   .refine(
     (value) => !isUnsafeLink(value),
     "a link cannot be a javascript:, data: or vbscript: address",
+  )
+  // `javascript:1` reads like a host and a port as well. It has its message already.
+  .refine(
+    (value) => isUnsafeLink(value) || !isIncompleteLink(value),
+    "write the whole address, as in http://localhost:8080",
   );
 
 const passes = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
