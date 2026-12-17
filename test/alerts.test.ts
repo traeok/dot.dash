@@ -9,7 +9,7 @@ import type { ContainerInfo, ServiceState } from "../src/shared/types";
 
 const NTFY = "alerts:\n  ntfy:\n    url: https://ntfy.example\n    topic: dotdash\n";
 const MACHINES =
-  "machines:\n  - id: trexbox\n  - id: studio\n    url: https://studio.example\n  - id: tnix\n    url: https://tnix.example\n    alerts: false\n";
+  "machines:\n  - id: atlas\n  - id: nas\n    url: https://nas.example\n  - id: pi\n    url: https://pi.example\n    alerts: false\n";
 const UP = { available: true, error: null };
 
 class Inbox implements Notifier {
@@ -84,75 +84,75 @@ test("span reads the way a person would say it", () => {
 describe("machines", () => {
   test("one alert after a minute unreachable, one when it is back, none between", () => {
     const { alerts, inbox, after } = setup();
-    alerts.machineStatus("studio", false, "Connection refused");
+    alerts.machineStatus("nas", false, "Connection refused");
     after(30_000);
     expect(inbox.take()).toEqual([]);
     after(31_000);
     expect(inbox.take()).toEqual([
-      "down: studio is unreachable. No answer for over 1 minute: Connection refused",
+      "down: nas is unreachable. No answer for over 1 minute: Connection refused",
     ]);
-    alerts.machineStatus("studio", false, "Not answering");
+    alerts.machineStatus("nas", false, "Not answering");
     after(600_000);
     expect(inbox.take()).toEqual([]);
-    alerts.machineStatus("studio", true, null);
-    expect(inbox.take()).toEqual(["up: studio is back. Answering again. Down for 11 minutes."]);
+    alerts.machineStatus("nas", true, null);
+    expect(inbox.take()).toEqual(["up: nas is back. Answering again. Down for 11 minutes."]);
   });
 
   test("a machine is named as configured, not by its hostname", () => {
     const { alerts, inbox, after } = setup(
-      `${NTFY}machines:\n  - id: studio\n    name: Mac Studio\n    url: https://s.example\n`,
+      `${NTFY}machines:\n  - id: nas\n    name: Mac NAS\n    url: https://s.example\n`,
     );
-    alerts.machineStatus("studio", false, null);
+    alerts.machineStatus("nas", false, null);
     after(61_000);
-    expect(inbox.take()).toEqual(["down: Mac Studio is unreachable. No answer for over 1 minute"]);
+    expect(inbox.take()).toEqual(["down: Mac NAS is unreachable. No answer for over 1 minute"]);
   });
 
   test("a blip shorter than the wait says nothing", () => {
     const { alerts, inbox, after } = setup();
-    alerts.machineStatus("studio", false, "Unreachable");
+    alerts.machineStatus("nas", false, "Unreachable");
     after(50_000);
-    alerts.machineStatus("studio", true, null);
+    alerts.machineStatus("nas", true, null);
     after(120_000);
     expect(inbox.take()).toEqual([]);
   });
 
   test("the wait can be changed", () => {
     const { alerts, inbox, after } = setup(`${NTFY}  offlineAfter: 3m\n${MACHINES}`);
-    alerts.machineStatus("studio", false, null);
+    alerts.machineStatus("nas", false, null);
     after(120_000);
     expect(inbox.take()).toEqual([]);
     after(61_000);
-    expect(inbox.take()).toEqual(["down: studio is unreachable. No answer for over 3 minutes"]);
+    expect(inbox.take()).toEqual(["down: nas is unreachable. No answer for over 3 minutes"]);
   });
 
   test("a machine with alerts off, and the local machine, never alert", () => {
     const { alerts, inbox, after } = setup();
-    alerts.machineStatus("tnix", false, "Unreachable");
-    alerts.containers("tnix", UP, [container("app", { state: "dead" })]);
-    alerts.machineStatus("trexbox", false, "Unreachable");
+    alerts.machineStatus("pi", false, "Unreachable");
+    alerts.containers("pi", UP, [container("app", { state: "dead" })]);
+    alerts.machineStatus("atlas", false, "Unreachable");
     after(3_600_000);
     expect(inbox.take()).toEqual([]);
   });
 
   test("a machine can be watched for answering only", () => {
-    const yaml = `${NTFY}machines:\n  - id: studio\n    alerts: false\n  - id: trexbox\n    url: https://trexbox.example\n    alerts: { containers: false }\n`;
+    const yaml = `${NTFY}machines:\n  - id: nas\n    alerts: false\n  - id: atlas\n    url: https://atlas.example\n    alerts: { containers: false }\n`;
     const { alerts, inbox, after } = setup(yaml);
-    alerts.containers("trexbox", { available: false, error: "gone" }, []);
-    alerts.containers("trexbox", UP, [container("app", { state: "dead" })]);
-    alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    alerts.containers("atlas", { available: false, error: "gone" }, []);
+    alerts.containers("atlas", UP, [container("app", { state: "dead" })]);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     after(60_000);
     expect(inbox.take()).toEqual([]);
-    alerts.machineStatus("trexbox", false, "Unreachable");
+    alerts.machineStatus("atlas", false, "Unreachable");
     after(61_000);
     expect(inbox.take()).toEqual([
-      "down: trexbox is unreachable. No answer for over 1 minute: Unreachable",
+      "down: atlas is unreachable. No answer for over 1 minute: Unreachable",
     ]);
   });
 
   test("nothing is sent until ntfy is set up", () => {
     const { alerts, inbox, after } = setup(MACHINES);
-    alerts.machineStatus("studio", false, null);
-    alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    alerts.machineStatus("nas", false, null);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     after(3_600_000);
     expect(inbox.take()).toEqual([]);
   });
@@ -161,7 +161,7 @@ describe("machines", () => {
 describe("containers", () => {
   test("an error exit, a dead container, an unhealthy one and a crash loop alert at once", () => {
     const { alerts, inbox } = setup();
-    alerts.containers("studio", UP, [
+    alerts.containers("nas", UP, [
       container("a", { state: "exited", exitCode: 1 }),
       container("b", { state: "dead" }),
       container("c", { health: "unhealthy" }),
@@ -169,17 +169,17 @@ describe("containers", () => {
       container("e", { state: "exited", exitCode: 137, oomKilled: true }),
     ]);
     expect(inbox.take()).toEqual([
-      "down: a on studio stopped with an error. Exited with code 1",
-      "down: b on studio is dead. Docker could not stop or remove it cleanly",
-      "down: c on studio is unhealthy. Its health check is failing",
-      "down: d on studio keeps restarting. It exits and Docker starts it again",
-      "down: e on studio ran out of memory. Killed by the kernel, exit code 137",
+      "down: a on nas stopped with an error. Exited with code 1",
+      "down: b on nas is dead. Docker could not stop or remove it cleanly",
+      "down: c on nas is unhealthy. Its health check is failing",
+      "down: d on nas keeps restarting. It exits and Docker starts it again",
+      "down: e on nas ran out of memory. Killed by the kernel, exit code 137",
     ]);
   });
 
   test("clean stops, paused and starting containers stay quiet", () => {
     const { alerts, inbox } = setup();
-    alerts.containers("studio", UP, [
+    alerts.containers("nas", UP, [
       container("a", { state: "exited", exitCode: 0 }),
       container("b", { state: "exited", exitCode: 143 }),
       container("c", { state: "exited", exitCode: 137 }),
@@ -193,7 +193,7 @@ describe("containers", () => {
   test("it is back once it has run for half a minute, so a crash loop is one alert", () => {
     const { alerts, inbox, after } = setup();
     const poll = (state: ContainerInfo["state"]) =>
-      alerts.containers("studio", UP, [container("app", { state, exitCode: 1 })]);
+      alerts.containers("nas", UP, [container("app", { state, exitCode: 1 })]);
     poll("restarting");
     for (let i = 0; i < 5; i++) {
       after(10_000);
@@ -207,34 +207,34 @@ describe("containers", () => {
     after(29_000);
     expect(inbox.take()).toEqual([]);
     after(2_000);
-    expect(inbox.take()).toEqual(["up: app on studio is back. Running again. Down for 2 minutes."]);
+    expect(inbox.take()).toEqual(["up: app on nas is back. Running again. Down for 2 minutes."]);
   });
 
   test("a failed container that is removed is reported gone", () => {
     const { alerts, inbox, after } = setup();
-    alerts.containers("studio", UP, [container("app", { state: "exited", exitCode: 2 })]);
+    alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
-    alerts.containers("studio", UP, []);
+    alerts.containers("nas", UP, []);
     after(31_000);
     expect(inbox.take()).toEqual([
-      "up: app on studio was removed. It is no longer on the machine. Down for 1 second.",
+      "up: app on nas was removed. It is no longer on the machine. Down for 1 second.",
     ]);
   });
 
   test("while its machine is unreachable a container is neither down nor back", () => {
     const { alerts, inbox, after } = setup();
-    alerts.containers("studio", UP, [container("app", { state: "exited", exitCode: 2 })]);
+    alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
-    alerts.containers("studio", UP, [container("app")]);
-    alerts.machineStatus("studio", false, "Unreachable");
+    alerts.containers("nas", UP, [container("app")]);
+    alerts.machineStatus("nas", false, "Unreachable");
     after(45_000);
     expect(inbox.take()).toEqual([]);
   });
 
   test("muted containers, by label or by the machine's list, never alert", () => {
-    const yaml = `${NTFY}machines:\n  - id: studio\n    alerts:\n      mute: ["job-*"]\n`;
+    const yaml = `${NTFY}machines:\n  - id: nas\n    alerts:\n      mute: ["job-*"]\n`;
     const { alerts, inbox } = setup(yaml);
-    alerts.containers("studio", UP, [
+    alerts.containers("nas", UP, [
       container("job-nightly", { state: "exited", exitCode: 1 }),
       container("noisy", { state: "dead", muted: true }),
     ]);
@@ -243,31 +243,31 @@ describe("containers", () => {
 
   test("muting a container that is down drops its alert without a word", () => {
     const { alerts, inbox } = setup();
-    alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     inbox.take();
-    alerts.containers("studio", UP, [container("app", { state: "dead", muted: true })]);
-    alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    alerts.containers("nas", UP, [container("app", { state: "dead", muted: true })]);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     expect(inbox.take()).toEqual([
-      "down: app on studio is dead. Docker could not stop or remove it cleanly",
+      "down: app on nas is dead. Docker could not stop or remove it cleanly",
     ]);
   });
 
   test("Docker not answering for half a minute is one alert, then one when it is back", () => {
     const { alerts, inbox, after } = setup();
     const down = { available: false, error: "Cannot connect to the Docker socket" };
-    alerts.containers("studio", UP, [container("app")]);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", UP, [container("app")]);
+    alerts.containers("nas", down, []);
     after(15_000);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([]);
     after(16_000);
     expect(inbox.take()).toEqual([
-      "down: Docker on studio is not answering. Cannot connect to the Docker socket",
+      "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
     after(15_000);
-    alerts.containers("studio", UP, [container("app")]);
+    alerts.containers("nas", UP, [container("app")]);
     expect(inbox.take()).toEqual([
-      "up: Docker on studio is back. Answering again. Down for 46 seconds.",
+      "up: Docker on nas is back. Answering again. Down for 46 seconds.",
     ]);
   });
 
@@ -276,8 +276,8 @@ describe("containers", () => {
     const none = { available: false, error: "Cannot connect to the Docker socket" };
     for (const wait of [0, 31_000, 3_600_000, 86_400_000]) {
       after(wait);
-      alerts.containers("studio", none, []);
-      alerts.containers("trexbox", none, []);
+      alerts.containers("nas", none, []);
+      alerts.containers("atlas", none, []);
       expect(inbox.take()).toEqual([]);
     }
   });
@@ -285,25 +285,25 @@ describe("containers", () => {
   test("Docker counts as down only once it has answered since the start", () => {
     const { alerts, inbox, after } = setup();
     const down = { available: false, error: "Cannot connect to the Docker socket" };
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     after(300_000);
-    alerts.containers("studio", UP, []);
+    alerts.containers("nas", UP, []);
     expect(inbox.take()).toEqual([]);
     after(60_000);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     after(29_000);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([]);
     after(2_000);
     expect(inbox.take()).toEqual([
-      "down: Docker on studio is not answering. Cannot connect to the Docker socket",
+      "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
     after(600_000);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([]);
-    alerts.containers("studio", UP, []);
+    alerts.containers("nas", UP, []);
     expect(inbox.take()).toEqual([
-      "up: Docker on studio is back. Answering again. Down for 11 minutes.",
+      "up: Docker on nas is back. Answering again. Down for 11 minutes.",
     ]);
   });
 
@@ -313,22 +313,22 @@ describe("containers", () => {
     const path = join(dir, "alerts-state.json");
     const down = { available: false, error: "Cannot connect to the Docker socket" };
     const first = setup(undefined, path);
-    first.alerts.containers("studio", UP, []);
-    first.alerts.containers("studio", down, []);
+    first.alerts.containers("nas", UP, []);
+    first.alerts.containers("nas", down, []);
     first.after(31_000);
     expect(first.inbox.take()).toHaveLength(1);
 
     // Restarted during the outage: Docker has not answered this process yet.
     const second = setup(undefined, path);
-    second.alerts.containers("studio", down, []);
+    second.alerts.containers("nas", down, []);
     second.after(600_000);
-    second.alerts.containers("studio", down, []);
+    second.alerts.containers("nas", down, []);
     expect(second.inbox.take()).toEqual([]);
-    second.alerts.containers("studio", UP, []);
+    second.alerts.containers("nas", UP, []);
     expect(second.inbox.take()).toEqual([
-      "up: Docker on studio is back. Answering again. Down for 10 minutes.",
+      "up: Docker on nas is back. Answering again. Down for 10 minutes.",
     ]);
-    second.alerts.containers("studio", down, []);
+    second.alerts.containers("nas", down, []);
     second.after(31_000);
     expect(second.inbox.take()).toHaveLength(1);
   });
@@ -336,15 +336,15 @@ describe("containers", () => {
   test("while Docker is not answering a container is neither down nor back", () => {
     const { alerts, inbox, after } = setup();
     const down = { available: false, error: "Cannot connect to the Docker socket" };
-    alerts.containers("studio", UP, [container("app", { state: "exited", exitCode: 2 })]);
+    alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
-    alerts.containers("studio", UP, [container("app")]);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", UP, [container("app")]);
+    alerts.containers("nas", down, []);
     after(20_000);
-    alerts.containers("studio", down, []);
+    alerts.containers("nas", down, []);
     after(25_000);
     expect(inbox.take()).toEqual([
-      "down: Docker on studio is not answering. Cannot connect to the Docker socket",
+      "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
   });
 });
@@ -402,32 +402,32 @@ describe("open alerts", () => {
     dirs.push(dir);
     const path = join(dir, "alerts-state.json");
     const first = setup(undefined, path);
-    first.alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    first.alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     expect(first.inbox.take()).toHaveLength(1);
 
     const second = setup(undefined, path);
-    second.alerts.containers("studio", UP, [container("app", { state: "dead" })]);
+    second.alerts.containers("nas", UP, [container("app", { state: "dead" })]);
     expect(second.inbox.take()).toEqual([]);
-    second.alerts.containers("studio", UP, [container("app")]);
+    second.alerts.containers("nas", UP, [container("app")]);
     second.after(31_000);
     expect(second.inbox.take()).toEqual([
-      "up: app on studio is back. Running again. Down for 1 second.",
+      "up: app on nas is back. Running again. Down for 1 second.",
     ]);
   });
 
   test("are let go quietly when their machine's alerts are turned off", () => {
     const { alerts, inbox, after } = setup();
-    alerts.machineStatus("studio", false, null);
+    alerts.machineStatus("nas", false, null);
     after(61_000);
     inbox.take();
     alerts.configure(
       parseConfig(
-        `${NTFY}machines:\n  - id: studio\n    url: https://s.example\n    alerts: false\n`,
+        `${NTFY}machines:\n  - id: nas\n    url: https://s.example\n    alerts: false\n`,
         "/c",
         {},
       ),
     );
-    alerts.machineStatus("studio", true, null);
+    alerts.machineStatus("nas", true, null);
     after(1_000);
     expect(inbox.take()).toEqual([]);
   });
@@ -435,7 +435,7 @@ describe("open alerts", () => {
 
 describe("Ntfy", () => {
   const settings = parseConfig(
-    `alerts:\n  ntfy:\n    url: https://ntfy.example/\n    topic: dotdash\n    token: tk_secret\n  link: https://trexbox.example\n`,
+    `alerts:\n  ntfy:\n    url: https://ntfy.example/\n    topic: dotdash\n    token: tk_secret\n  link: https://atlas.example\n`,
     "/c",
     {},
   ).alerts;
@@ -457,18 +457,18 @@ describe("Ntfy", () => {
 
   test("publishes JSON with the token, a priority, a tag and the link", async () => {
     const { ntfy, calls } = server([200]);
-    ntfy.send({ kind: "down", title: "studio is unreachable", message: "No answer" });
+    ntfy.send({ kind: "down", title: "nas is unreachable", message: "No answer" });
     await ntfy.flush();
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://ntfy.example/");
     expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer tk_secret");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
       topic: "dotdash",
-      title: "studio is unreachable",
+      title: "nas is unreachable",
       message: "No answer",
       priority: 4,
       tags: ["rotating_light"],
-      click: "https://trexbox.example",
+      click: "https://atlas.example",
     });
   });
 
