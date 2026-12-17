@@ -323,7 +323,10 @@ A notice that cannot be delivered is tried again every 30 seconds, for up to
 six hours from when it was raised; at most 200 wait at a time, and the oldest
 make room after that. A redirect is not a delivery: the notice waits, and the
 log says which address to set `alerts.ntfy.url` to. Only an answer that says
-the request itself is wrong (400, 401, 403 or 413) drops a notice at once.
+the request itself is wrong (400, 401, 403 or 413) drops a notice at once. A
+notice that arrives a minute or more after it was raised ends with a line such
+as `Happened 12 minutes before this arrived.`, since ntfy shows only when it
+arrived.
 
 #### Who watches the watcher
 

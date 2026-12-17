@@ -525,7 +525,8 @@ export class Ntfy implements Notifier {
       const item = this.queue[0] as Queued;
       this.sending = item;
       try {
-        await this.publish(item.notice);
+        // How late it is counts from now, at each try, and is never kept with the notice.
+        await this.publish(item.notice, this.now() - item.at);
         this.remove(item);
         if (this.failing) log("info", "ntfy is answering again");
         this.failing = null;
@@ -554,7 +555,8 @@ export class Ntfy implements Notifier {
     this.settled();
   }
 
-  private async publish(notice: Notice): Promise<void> {
+  /** @param waited how long ago the notice was raised, in milliseconds */
+  private async publish(notice: Notice, waited: number): Promise<void> {
     const settings = this.settings;
     if (!settings) throw new Refused("Alerts are not set up");
     const down = notice.kind === "down";
@@ -570,7 +572,7 @@ export class Ntfy implements Notifier {
       body: JSON.stringify({
         topic: settings.topic,
         title: notice.title,
-        message: notice.message,
+        message: arriving(notice.message, waited),
         priority: down ? 4 : 3,
         tags: [down ? "rotating_light" : "white_check_mark"],
         ...(this.link ? { click: this.link } : {}),
@@ -596,6 +598,30 @@ export class Ntfy implements Notifier {
     }
     throw new Error(message);
   }
+}
+
+/** A notice that took this long to arrive says so. */
+const LATE_MS = 60_000;
+
+/**
+ * The message of a notice as it goes out `waited` milliseconds after it was
+ * raised. ntfy shows when a notice arrived, so a "down" and its "back" that
+ * sat out the same outage would read as one moment; from a minute on, a last
+ * line says how long before that it happened. Not as a time of day: the clock
+ * here is often UTC in a container, and would mislead.
+ */
+function arriving(message: string, waited: number): string {
+  if (waited < LATE_MS) return message;
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const minutes = Math.floor(waited / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const ago =
+    hours === 0
+      ? unit(minutes, "minute")
+      : `${unit(hours, "hour")}${rest ? ` ${unit(rest, "minute")}` : ""}`;
+  const line = `Happened ${ago} before this arrived.`;
+  return message ? `${message}\n${line}` : line;
 }
 
 /** " to https://…" for the log, or nothing when the reply does not say where. */
