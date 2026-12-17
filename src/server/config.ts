@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { isUnsafeLink } from "../shared/links";
 import type { TileSpec } from "../shared/types";
 import { parseDuration, slugify } from "./util";
 
@@ -64,6 +65,14 @@ const optionalText = z.string().trim().min(1).optional();
  */
 const webUrl = z.url({ protocol: /^https?$/, error: "use an http:// or https:// address" });
 
+/** An address that is only a link in the dashboard. Any scheme will do, bar those that run script. */
+const linkUrl = z
+  .url()
+  .refine(
+    (value) => !isUnsafeLink(value),
+    "a link cannot be a javascript:, data: or vbscript: address",
+  );
+
 const passes = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
 
 const MachineSchema = z.strictObject({
@@ -96,7 +105,7 @@ const ServiceSchema = z
   .strictObject({
     name: z.string().trim().min(1),
     /** Where a click goes, and what is checked unless `check` or `tcp` says otherwise. */
-    url: z.url().optional(),
+    url: linkUrl.optional(),
     check: webUrl.optional(),
     tcp: z
       .string()
@@ -125,7 +134,7 @@ const ServiceSchema = z
 
 const OverrideSchema = z.strictObject({
   name: optionalText,
-  url: z.url().optional(),
+  url: linkUrl.optional(),
   icon: optionalText,
   group: optionalText,
   hide: z.boolean().optional(),

@@ -1,3 +1,4 @@
+import { isUnsafeLink } from "../../shared/links";
 import type { ContainerInfo, MachineState, ServiceState } from "../../shared/types";
 
 export type Shape = "dot" | "dash" | "ring";
@@ -52,18 +53,27 @@ export function machineStatus(m: MachineState): Status {
   return { shape: "ring", tone: "idle", label: "Connecting", attention: false };
 }
 
-/** Where a container's link goes: its configured address, else its first published TCP port. */
+/**
+ * Where a container's link goes: its configured address, else its first published TCP port.
+ * An address that would run script counts as none. The server drops those, but an agent
+ * running an older dot.dash passes its labels on unchecked.
+ */
 export function containerLink(
   c: ContainerInfo,
   machine: MachineState,
   portLinks: boolean,
 ): string | null {
-  if (c.url) return c.url;
+  if (c.url && !isUnsafeLink(c.url)) return c.url;
   if (!portLinks || c.state !== "running") return null;
   const port = c.ports.find(
     (p) => p.proto === "tcp" && ![22, 53, 445, 1883, 2222].includes(p.host),
   );
   return port ? portUrl(port.host, machine) : null;
+}
+
+/** Where a click on a service goes, if anywhere. Never to an address that would run script. */
+export function serviceLink(s: ServiceState): string | null {
+  return s.url && !isUnsafeLink(s.url) ? s.url : null;
 }
 
 export function portUrl(port: number, machine: MachineState): string {

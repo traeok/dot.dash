@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { isUnsafeLink } from "../shared/links";
 import type { ContainerInfo, ContainerState, Health, PortMapping } from "../shared/types";
 import type { Config } from "./config";
 import type { DockerClient, DockerInspect, DockerListEntry, DockerStats } from "./docker";
-import { globToRegExp, mapPool } from "./util";
+import { globToRegExp, log, mapPool } from "./util";
 
 const STATES: ContainerState[] = [
   "running",
@@ -149,6 +150,8 @@ interface Tracked {
   inspectKey: string;
   counters?: UsageCounters;
   usage: Omit<Usage, "counters"> | null;
+  /** Its `dotdash.url` label was refused, and the log has said so. */
+  warnedLink?: boolean;
 }
 
 /** Lists containers and keeps the per-container state needed to turn counters into rates. */
@@ -250,7 +253,7 @@ export class ContainerCollector {
       project: labels["com.docker.compose.project"] ?? null,
       group: override?.group ?? labels["dotdash.group"] ?? null,
       ports: parsePorts(entry.Ports),
-      url: override?.url ?? labels["dotdash.url"] ?? null,
+      url: override?.url ?? this.labelLink(name, labels["dotdash.url"], item) ?? null,
       icon: override?.icon ?? labels["dotdash.icon"] ?? null,
       self: entry.Id === this.selfId,
       cpu: item?.usage?.cpu ?? null,
@@ -261,5 +264,25 @@ export class ContainerCollector {
       cpuHistory: [],
       memHistory: [],
     };
+  }
+
+  /**
+   * The `dotdash.url` label, unless following it would run script. Whoever starts a container
+   * writes its labels, so this one is not trusted the way the config file is.
+   */
+  private labelLink(
+    name: string,
+    url: string | undefined,
+    item: Tracked | undefined,
+  ): string | undefined {
+    if (url === undefined || !isUnsafeLink(url)) return url;
+    if (item && !item.warnedLink) {
+      item.warnedLink = true;
+      log(
+        "warn",
+        `Ignoring the dotdash.url label on ${name}: a link cannot be a javascript:, data: or vbscript: address`,
+      );
+    }
+    return undefined;
   }
 }

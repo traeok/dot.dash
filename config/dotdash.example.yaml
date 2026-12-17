@@ -52,7 +52,8 @@ containers:
   #     dotdash.hide: "true"
   #     dotdash.alerts: "false"   # never alert about this one
   #
-  # What is written here wins over labels.
+  # What is written here wins over labels. A url can be any address but one that
+  # runs script (javascript:, data:, vbscript:): refused here, ignored on a label.
   overrides: {}
   #  jellyfin:
   #    name: Jellyfin

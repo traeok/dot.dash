@@ -153,6 +153,38 @@ describe("parseConfig", () => {
     }
   });
 
+  test("a link that would run script in the dashboard is refused", () => {
+    const service = (url: string, check = "tcp: nas.lan:445") =>
+      `services:\n  - name: App\n    url: ${JSON.stringify(url)}\n    ${check}\n`;
+    const override = (url: string) =>
+      `containers:\n  overrides:\n    app:\n      url: ${JSON.stringify(url)}\n`;
+
+    // A browser drops leading spaces and embedded tabs before it reads the scheme.
+    for (const url of [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      " javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "data:text/html,x",
+      "vbscript:x",
+    ]) {
+      for (const source of [service(url), service(url, "check: https://app.example/health")]) {
+        expect(refusal(source)).toContain("services[0].url");
+        expect(refusal(source)).toContain("a link cannot be a javascript:, data: or vbscript:");
+      }
+      expect(refusal(override(url))).toContain("containers.overrides.app.url");
+      expect(refusal(override(url))).toContain(
+        "a link cannot be a javascript:, data: or vbscript:",
+      );
+    }
+
+    // Other schemes stay: a link may open an app.
+    for (const url of ["https://app.example", "http://nas.lan:8080/path", "obsidian://open"]) {
+      expect(parse(service(url)).services[0]?.url).toBe(url);
+      expect(parse(override(url)).containers.overrides.app?.url).toBe(url);
+    }
+  });
+
   test("durations accept units and are kept within bounds", () => {
     const config = parse("sample:\n  interval: 500ms\n  history: 30m\n");
     expect(config.sample).toEqual({ interval: 1000, history: 1_800_000 });

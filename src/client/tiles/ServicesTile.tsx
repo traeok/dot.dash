@@ -6,7 +6,7 @@ import { Morse } from "../components/Morse";
 import { Tile } from "../components/Tile";
 import { duration } from "../lib/format";
 import { useNow } from "../lib/hooks";
-import { serviceStatus } from "../lib/status";
+import { serviceLink, serviceStatus } from "../lib/status";
 
 interface ServicesTileProps {
   spec: TileSpec;
@@ -74,6 +74,7 @@ export function ServicesTile({ spec, services, order }: ServicesTileProps) {
 
 function Row({ service, now }: { service: ServiceState; now: number }) {
   const status = serviceStatus(service);
+  const link = serviceLink(service);
   const held = service.since ? duration(Math.max(0, now - service.since)) : null;
   const tip =
     service.status === "pending"
@@ -100,15 +101,15 @@ function Row({ service, now }: { service: ServiceState; now: number }) {
         size={16}
         strokeWidth={1.5}
         aria-hidden="true"
-        className={`flex-none text-ink-3 ${service.url ? "" : "invisible"}`}
+        className={`flex-none text-ink-3 ${link ? "" : "invisible"}`}
       />
     </>
   );
 
   return (
     <li>
-      {service.url ? (
-        <a className="row" href={service.url} target="_blank" rel="noreferrer" data-tip={tip}>
+      {link ? (
+        <a className="row" href={link} target="_blank" rel="noreferrer" data-tip={tip}>
           {body}
         </a>
       ) : (
