@@ -165,7 +165,10 @@ services:
 
 The same can be set per container name under `containers.overrides` in the
 config file, which wins over labels. A container with no `url` links to its
-first published TCP port unless you set `containers.portLinks: false`.
+first published TCP port unless you set `containers.portLinks: false`. A `url`
+can be any address, an app link included, except one that runs script
+(`javascript:`, `data:` or `vbscript:`): the config file refuses it, and on a
+label it is ignored with a warning in the log.
 
 [di]: https://github.com/homarr-labs/dashboard-icons
 
@@ -189,6 +192,9 @@ services:
 An HTTP service is up when it answers with a status under 400, or with what you
 list in `expect`. Checks run from the dot.dash container, which shares the
 host's network, so `127.0.0.1` and LAN names resolve the way they do on the host.
+A `url` that is checked has to be an `http://` or `https://` address; with `tcp`
+or a `check` address of its own it is only where a click goes, and can be any
+link that does not run script.
 
 ### Who can press the buttons
 

@@ -6,6 +6,17 @@ import { ConfigError, parseConfig, readEnv } from "../src/server/config";
 const parse = (source: string, env: Record<string, string | undefined> = {}) =>
   parseConfig(source, "/config", env);
 
+/** Why a config was refused, or "accepted" when it was not. */
+const refusal = (source: string) => {
+  try {
+    parse(source);
+  } catch (error) {
+    if (error instanceof ConfigError) return error.message;
+    throw error;
+  }
+  return "accepted";
+};
+
 describe("parseConfig", () => {
   test("an empty file gives one local machine and the defaults", () => {
     const config = parse("");
@@ -92,6 +103,85 @@ describe("parseConfig", () => {
     ]) {
       expect(parse(withNtfy(url)).alerts.ntfy?.url).toBe(url);
       expect(parse(withLink(url)).alerts.link).toBe(url);
+    }
+  });
+
+  test("a machine's address and a service's check have to be http:// or https:// addresses", () => {
+    const withMachine = (url: string) =>
+      `machines:\n  - id: local\n  - id: nas\n    url: "${url}"\n`;
+    const withCheck = (url: string) =>
+      `services:\n  - name: App\n    url: https://app.example\n    check: "${url}"\n`;
+
+    // `http:nas.example` parses too, as http://nas.example, but only by a browser's leniency.
+    for (const url of [
+      "localhost:8080",
+      "ftp://x.example",
+      "javascript:alert(1)",
+      "http:nas.example",
+    ]) {
+      expect(refusal(withMachine(url))).toContain("machines[1].url");
+      expect(refusal(withMachine(url))).toContain("use an http:// or https:// address");
+      expect(refusal(withCheck(url))).toContain("services[0].check");
+      expect(refusal(withCheck(url))).toContain("use an http:// or https:// address");
+    }
+
+    for (const url of ["http://nas.lan:7070", "https://nas.example", "http://127.0.0.1:8123/x"]) {
+      expect(parse(withMachine(url)).machines[1]?.url).toBe(url);
+      expect(parse(withCheck(url)).services[0]?.check).toBe(url);
+    }
+  });
+
+  test("a service's url has to be http:// or https:// when it is what gets checked", () => {
+    const service = (lines: string[]) =>
+      `services:\n  - name: App\n${lines.map((line) => `    ${line}\n`).join("")}`;
+
+    for (const url of ["localhost:8080", "ftp://x.example", "javascript:alert(1)"]) {
+      const message = refusal(service([`url: "${url}"`]));
+      expect(message).toContain("services[0].url");
+      expect(message).toContain("an address that is checked has to be http:// or https://");
+      expect(message).toContain("set check or tcp");
+    }
+
+    for (const url of ["https://app.example", "http://nas.lan:8080/path"]) {
+      expect(parse(service([`url: "${url}"`])).services[0]?.url).toBe(url);
+    }
+
+    // With a check of its own the url is only where a click goes, so an app link is fine.
+    for (const check of ["check: https://app.example/health", "tcp: nas.lan:445"]) {
+      const config = parse(service(['url: "obsidian://open"', check]));
+      expect(config.services[0]?.url).toBe("obsidian://open");
+    }
+  });
+
+  test("a link that would run script in the dashboard is refused", () => {
+    const service = (url: string, check = "tcp: nas.lan:445") =>
+      `services:\n  - name: App\n    url: ${JSON.stringify(url)}\n    ${check}\n`;
+    const override = (url: string) =>
+      `containers:\n  overrides:\n    app:\n      url: ${JSON.stringify(url)}\n`;
+
+    // A browser drops leading spaces and embedded tabs before it reads the scheme.
+    for (const url of [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      " javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "data:text/html,x",
+      "vbscript:x",
+    ]) {
+      for (const source of [service(url), service(url, "check: https://app.example/health")]) {
+        expect(refusal(source)).toContain("services[0].url");
+        expect(refusal(source)).toContain("a link cannot be a javascript:, data: or vbscript:");
+      }
+      expect(refusal(override(url))).toContain("containers.overrides.app.url");
+      expect(refusal(override(url))).toContain(
+        "a link cannot be a javascript:, data: or vbscript:",
+      );
+    }
+
+    // Other schemes stay: a link may open an app.
+    for (const url of ["https://app.example", "http://nas.lan:8080/path", "obsidian://open"]) {
+      expect(parse(service(url)).services[0]?.url).toBe(url);
+      expect(parse(override(url)).containers.overrides.app?.url).toBe(url);
     }
   });
 

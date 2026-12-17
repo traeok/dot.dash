@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { parseConfig } from "../src/server/config";
 import {
   ContainerCollector,
@@ -167,6 +167,55 @@ describe("ContainerCollector", () => {
     );
     const muted = Object.fromEntries((await c.poll()).map((x) => [x.name, x.muted]));
     expect(muted).toEqual({ labelled: true, overridden: true, unmuted: false, plain: false });
+  });
+
+  test("a dotdash.url label that would run script is dropped, with one warning per container", async () => {
+    const unsafe = [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      " javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "data:text/html,x",
+      "vbscript:x",
+    ];
+    const kept = ["https://app.example", "http://nas.lan:8080/path", "obsidian://open"];
+    const published = [{ IP: "0.0.0.0", PrivatePort: 80, PublicPort: 8080, Type: "tcp" }];
+    const entries = [
+      ...unsafe.map((url, i) =>
+        entry(`unsafe-${i}`, { Labels: { "dotdash.url": url }, Ports: published }),
+      ),
+      ...kept.map((url, i) => entry(`kept-${i}`, { Labels: { "dotdash.url": url } })),
+      entry("overridden", { Labels: { "dotdash.url": "javascript:alert(1)" } }),
+    ];
+    const { collector: c } = collector(
+      entries,
+      "containers:\n  overrides:\n    overridden:\n      url: https://app.example\n",
+    );
+
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line) => void warnings.push(line));
+    try {
+      const urls = Object.fromEntries((await c.poll()).map((x) => [x.name, x.url]));
+      for (const i of unsafe.keys()) expect(urls[`unsafe-${i}`]).toBeNull();
+      for (const [i, url] of kept.entries()) expect(urls[`kept-${i}`]).toBe(url);
+      expect(urls.overridden).toBe("https://app.example");
+
+      // The published port is still there to link to, as for a container with no label.
+      const polled = await c.poll();
+      expect(polled.find((x) => x.name === "unsafe-0")?.ports).toEqual([
+        { host: 8080, container: 80, proto: "tcp" },
+      ]);
+      await c.poll();
+
+      // Said once for each container, not on every poll, and never for the one the config overrides.
+      expect(warnings).toHaveLength(unsafe.length);
+      for (const i of unsafe.keys()) {
+        expect(warnings.filter((line) => line.includes(`unsafe-${i}`))).toHaveLength(1);
+      }
+      expect(warnings.every((line) => line.includes("dotdash.url"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a container is inspected again only when its state changes", async () => {
