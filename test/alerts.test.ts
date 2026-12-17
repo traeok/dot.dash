@@ -480,4 +480,48 @@ describe("Ntfy", () => {
       'Alert dropped, "refused": ntfy answered 413',
     ]);
   });
+
+  describe("with more notices than the queue holds", () => {
+    const numbered = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
+
+    /** Sends notices 1 to 201 while the first is still on its way, then answers that one. */
+    async function overflow(firstAnswer: number) {
+      const calls: string[] = [];
+      let answer: (response: Response) => void = () => {};
+      const fetcher = (async (_url: string, init: RequestInit) => {
+        calls.push(JSON.parse(String(init.body)).title);
+        if (calls.length > 1) return new Response(null, { status: 200 });
+        return new Promise<Response>((resolve) => {
+          answer = resolve;
+        });
+      }) as unknown as typeof fetch;
+      const ntfy = new Ntfy(fetcher);
+      ntfy.configure(settings);
+      const quiet = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        for (const title of numbered(1, 201)) ntfy.send({ kind: "down", title, message: "" });
+        answer(new Response(null, { status: firstAnswer }));
+        await ntfy.flush();
+        await ntfy.flush();
+      } finally {
+        quiet.mockRestore();
+        ntfy.stop();
+      }
+      return calls;
+    }
+
+    test("the notice being sent stays, and is tried again when it fails", async () => {
+      // 2 is the oldest one still waiting, so 2 makes room; 1 is not lost half-sent.
+      expect(await overflow(503)).toEqual(["1", "1", ...numbered(3, 201)]);
+    });
+
+    test("only the one that made room is lost when the notice being sent arrives", async () => {
+      expect(await overflow(200)).toEqual(["1", ...numbered(3, 201)]);
+    });
+
+    test("a notice the server refuses takes no other with it", async () => {
+      expect(await overflow(401)).toEqual(["1", ...numbered(3, 201)]);
+    });
+  });
 });

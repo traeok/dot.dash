@@ -412,11 +412,19 @@ const MAX_QUEUE = 200;
  */
 const REFUSALS = new Set([400, 401, 403, 413]);
 
+/** A notice waiting to be delivered, and when it was raised. */
+interface Queued {
+  notice: Notice;
+  at: number;
+}
+
 /** Publishes notices to a self-hosted ntfy server, retrying while it cannot be reached. */
 export class Ntfy implements Notifier {
   private settings: AlertsConfig["ntfy"] | null = null;
   private link: string | null = null;
-  private queue: { notice: Notice; at: number }[] = [];
+  private queue: Queued[] = [];
+  /** The notice on its way to the server right now. */
+  private sending: Queued | null = null;
   private pending: Promise<void> | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
   /** Why the last attempt failed, so the log says it once and again only when it changes. */
@@ -432,7 +440,14 @@ export class Ntfy implements Notifier {
   send(notice: Notice): void {
     log("info", `Alert: ${notice.title}. ${notice.message}`);
     this.queue.push({ notice, at: Date.now() });
-    if (this.queue.length > MAX_QUEUE) this.queue.shift();
+    if (this.queue.length > MAX_QUEUE) {
+      // The oldest makes room, but never the one on its way: it may yet
+      // arrive, and is tried again if it does not.
+      const [evicted] = this.queue.splice(this.queue[0] === this.sending ? 1 : 0, 1);
+      if (evicted) {
+        log("error", `Alert dropped, "${evicted.notice.title}":`, "too many are waiting");
+      }
+    }
     void this.flush();
   }
 
@@ -451,16 +466,17 @@ export class Ntfy implements Notifier {
   private async drain(): Promise<void> {
     clearTimeout(this.retry);
     while (this.queue.length > 0) {
-      const item = this.queue[0] as { notice: Notice; at: number };
+      const item = this.queue[0] as Queued;
+      this.sending = item;
       try {
         await this.publish(item.notice);
-        this.queue.shift();
+        this.remove(item);
         if (this.failing) log("info", "ntfy is answering again");
         this.failing = null;
       } catch (error) {
         if (error instanceof Refused || Date.now() - item.at > GIVE_UP_MS) {
           log("error", `Alert dropped, "${item.notice.title}":`, error);
-          this.queue.shift();
+          this.remove(item);
           continue;
         }
         const reason = errorMessage(error);
@@ -469,8 +485,16 @@ export class Ntfy implements Notifier {
         this.failing = reason;
         this.retry = setTimeout(() => void this.flush(), RETRY_MS);
         return;
+      } finally {
+        this.sending = null;
       }
     }
+  }
+
+  /** Takes out the notice that was sent, wherever the queue has it by now. */
+  private remove(item: Queued): void {
+    const index = this.queue.indexOf(item);
+    if (index >= 0) this.queue.splice(index, 1);
   }
 
   private async publish(notice: Notice): Promise<void> {
