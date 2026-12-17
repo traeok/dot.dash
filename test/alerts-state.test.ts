@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Alerts, type Notice, type Notifier } from "../src/server/alerts";
@@ -104,6 +104,67 @@ describe("DOTDASH_STATE", () => {
     expect(readEnv({ DOTDASH_STATE: "state/alerts.json" }).statePath).toBe(
       resolve("state/alerts.json"),
     );
+  });
+});
+
+describe("a state file that cannot be used", () => {
+  test("no file yet is not worth a word", () => {
+    const path = join(scratch(), "alerts-state.json");
+    const { inbox, service } = start(path);
+    expect(warnings).toEqual([]);
+    service("App", false);
+    expect(inbox.take()).toEqual(["down: App is down. Failed 2 checks in a row: Timed out"]);
+    expect(Object.keys(saved(path).open)).toEqual(["service:app"]);
+    expect(warnings).toEqual([]);
+  });
+
+  const unusable: [string, string][] = [
+    ["is not JSON", '{"open": {"service:app": {"since": 400000}}, "outbox": ['],
+    ["is empty", ""],
+    ["holds a JSON array", '[{"since": 400000}]'],
+    ["holds JSON null", "null"],
+    ["holds a JSON string", '"service:app"'],
+  ];
+  for (const [what, content] of unusable) {
+    test(`one that ${what} gets one warning, an empty start, and is replaced`, () => {
+      const path = join(scratch(), "alerts-state.json");
+      writeFileSync(path, content);
+      const { inbox, service } = start(path);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toStartWith(`Ignoring ${path}, which cannot be used: `);
+      expect(warnings[0]).toEndWith(
+        "Starting with no open alerts; the next save replaces the file",
+      );
+      // Untouched until there is something to save.
+      expect(readFileSync(path, "utf8")).toBe(content);
+
+      // Nothing was open, so what is down is said, and saved over the file.
+      service("App", false);
+      expect(inbox.take()).toEqual(["down: App is down. Failed 2 checks in a row: Timed out"]);
+      expect(saved(path)).toEqual({ open: { "service:app": { since: 1_000_000 } }, outbox: [] });
+      service("NAS", false);
+      expect(warnings).toHaveLength(1);
+
+      // The file is good again: the next run reads it without a word.
+      warnings = [];
+      const next = start(path);
+      next.service("App", false);
+      next.service("NAS", false);
+      expect(next.inbox.take()).toEqual([]);
+      expect(warnings).toEqual([]);
+    });
+  }
+
+  test("one that cannot be read gets one warning and an empty start", () => {
+    // A directory in its place cannot be read as a file by anyone, root included.
+    const path = join(scratch(), "alerts-state.json");
+    mkdirSync(path);
+    const { inbox, service } = start(path);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toStartWith(`Ignoring ${path}, which cannot be used: `);
+    expect(warnings[0]).toContain("EISDIR");
+    service("App", false);
+    expect(inbox.take()).toHaveLength(1);
   });
 });
 

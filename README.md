@@ -335,7 +335,9 @@ services:
 ```
 
 A file that cannot be saved is one warning in the log, and open alerts are then
-sent again after a restart.
+sent again after a restart. A file that cannot be read, or is not what dot.dash
+wrote, is ignored with a warning: dot.dash starts with no open alerts and
+replaces it at the next save.
 
 A notice that cannot be delivered is tried again every 30 seconds, for up to
 six hours from when it was raised; at most 200 wait at a time, and the oldest
