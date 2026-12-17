@@ -74,7 +74,6 @@ interface Tracked {
 interface OpenAlert {
   /** When it started failing. */
   since: number;
-  firedAt: number;
 }
 
 /** Docker has to stay unanswering this long; one slow reply is not an outage. */
@@ -378,7 +377,7 @@ export class Alerts implements AlertSink {
     const { reading, rule, since } = tracked;
     const open = this.open.get(key);
     if (reading.failing && !open && now - since >= rule.fireAfter) {
-      this.open.set(key, { since, firedAt: now });
+      this.open.set(key, { since });
       this.notifier.send({
         kind: "down",
         title: `${reading.subject} ${reading.what}`,
@@ -399,18 +398,36 @@ export class Alerts implements AlertSink {
 
   private load(): void {
     if (!this.statePath) return;
+    let saved: unknown;
     try {
-      const saved = JSON.parse(readFileSync(this.statePath, "utf8")) as Record<string, unknown>;
-      // Before notices were kept here too, the file was the open alerts and nothing else.
-      const current = Array.isArray(saved.outbox);
-      const open = (current ? (saved.open ?? {}) : saved) as Record<string, OpenAlert | null>;
-      for (const [key, alert] of Object.entries(open)) {
-        if (typeof alert?.since === "number") this.open.set(key, alert);
-      }
-      if (current) this.notifier.restore((saved.outbox as unknown[]).filter(isQueued));
-    } catch {
-      // No alerts open yet, or a file that is not ours to read.
+      saved = JSON.parse(readFileSync(this.statePath, "utf8"));
+    } catch (error) {
+      // No file is how every setup starts. Anything else is a file that cannot be used.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") this.ignoreState(errorMessage(error));
+      return;
     }
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) {
+      this.ignoreState("it does not hold a JSON object");
+      return;
+    }
+    const state = saved as Record<string, unknown>;
+    // Before notices were kept here too, the file was the open alerts and nothing else.
+    const current = Array.isArray(state.outbox);
+    const open = (current ? (state.open ?? {}) : state) as Record<string, OpenAlert | null>;
+    for (const [key, alert] of Object.entries(open)) {
+      // Only what is still used is taken, so what an older version wrote goes with the next save.
+      if (typeof alert?.since === "number") this.open.set(key, { since: alert.since });
+    }
+    if (current) this.notifier.restore((state.outbox as unknown[]).filter(isQueued));
+  }
+
+  /** Says once, at start, that the state file is not used. It is left as it is until a save. */
+  private ignoreState(reason: string): void {
+    log(
+      "warn",
+      `Ignoring ${this.statePath}, which cannot be used: ${reason}. Starting with no open alerts; the next save replaces the file`,
+    );
   }
 
   private save(): void {
@@ -424,7 +441,10 @@ export class Alerts implements AlertSink {
       this.saveFailed = false;
     } catch (error) {
       if (!this.saveFailed) {
-        log("warn", `Could not save open alerts to ${this.statePath}:`, error);
+        log(
+          "warn",
+          `Could not save open alerts to ${this.statePath}: ${errorMessage(error)}. They will be sent again after a restart; make the directory writable or set DOTDASH_STATE`,
+        );
       }
       this.saveFailed = true;
     }

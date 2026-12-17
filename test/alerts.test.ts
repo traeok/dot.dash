@@ -995,7 +995,7 @@ describe("undelivered notices", () => {
     service("Router", false);
     await ntfy.flush();
     expect(saved(path)).toEqual({
-      open: { "service:router": { since: 1_000_000, firedAt: 1_000_000 } },
+      open: { "service:router": { since: 1_000_000 } },
       outbox: [
         {
           notice: {

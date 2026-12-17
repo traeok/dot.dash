@@ -11,6 +11,8 @@ export interface Env {
   host: string;
   port: number;
   configPath: string;
+  /** The file open alerts and undelivered notices are kept in between runs. */
+  statePath: string;
   /** Where the host's root filesystem is mounted, or "" when running on the host itself. */
   hostRoot: string;
   /** Null when DOCKER_HOST is unset, which means looking for the socket where engines put it. */
@@ -25,10 +27,13 @@ export interface Env {
 
 export function readEnv(env: Record<string, string | undefined> = process.env): Env {
   const truthy = (v: string | undefined) => v !== undefined && /^(1|true|yes|on)$/i.test(v);
+  const configPath = resolve(env.DOTDASH_CONFIG ?? "config/dotdash.yaml");
   return {
     host: env.DOTDASH_HOST ?? "127.0.0.1",
     port: Number(env.DOTDASH_PORT ?? 7070),
-    configPath: resolve(env.DOTDASH_CONFIG ?? "config/dotdash.yaml"),
+    configPath,
+    // Next to the config file unless told otherwise, which a read-only config directory needs.
+    statePath: resolve(env.DOTDASH_STATE?.trim() || join(dirname(configPath), "alerts-state.json")),
     hostRoot: (env.DOTDASH_HOST_ROOT ?? "").replace(/\/+$/, ""),
     dockerHost: env.DOCKER_HOST?.trim() || null,
     agentToken: env.DOTDASH_AGENT_TOKEN?.trim() || null,
