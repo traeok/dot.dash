@@ -237,6 +237,13 @@ container. Vitals, containers, logs and actions for `nas` then go through its
 dot.dash. The agent endpoints do not exist on a machine until a token is set
 there.
 
+The machines need not run the same version of dot.dash. What another one sends is
+checked before any of it is shown: what this version does not know is left out,
+and what an older one does not send yet is filled in. An answer that cannot be
+read counts as the machine being unreachable, with the reason on the dashboard
+and in the log, such as `nas sent an answer dot.dash could not read
+(containers[2].ports: expected array)`.
+
 With more than one machine, the dashboard opens on all of them side by side,
 with the containers that need attention listed under each. The charts share a
 scale, so the same height means the same load everywhere. Pick a machine in the

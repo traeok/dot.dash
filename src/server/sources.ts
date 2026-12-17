@@ -7,6 +7,7 @@ import type {
   MachineInfo,
   SystemSample,
 } from "../shared/types";
+import { readAgentState } from "./agent-state";
 import type { Config, Env, MachineConfig } from "./config";
 import { ContainerCollector, detectSelfId } from "./containers";
 import { DockerClient, DockerError, findDockerSocket } from "./docker";
@@ -160,6 +161,10 @@ export class RemoteSource implements MachineSource {
   private emit: (event: SourceEvent) => void = () => {};
   private lastSampleAt = 0;
   private wasOnline: boolean | null = null;
+  /** What was wrong with the last answer, when that is why the machine counts as unreachable. */
+  private unreadable: string | null = null;
+  /** Ids of the containers whose link was dropped from the last answer, and the log has said so. */
+  private unlinked = new Set<string>();
   /** Aborted by stop(), which also hangs up on a poll still in flight. */
   private readonly stopping = new AbortController();
 
@@ -200,8 +205,16 @@ export class RemoteSource implements MachineSource {
       });
       if (this.stopped) return;
       if (!response.ok) throw new Error(await failureText(response));
-      const state = (await response.json()) as AgentState;
+      const answer = readAgentState(await response.text());
       if (this.stopped) return;
+      // Nothing of an answer that does not fit is used: the machine might as well not have answered.
+      if (!answer.ok) {
+        throw new UnreadableAnswer(
+          `${this.name} sent an answer dot.dash could not read (${answer.problem})`,
+        );
+      }
+      const { state } = answer;
+      this.warnOfLinks(answer.unlinked);
       if (this.wasOnline !== true) {
         this.wasOnline = true;
         this.emit({ type: "status", online: true, error: null });
@@ -216,10 +229,37 @@ export class RemoteSource implements MachineSource {
     } catch (error) {
       // Stopped while the request was out: whatever came of it is not to be reported.
       if (this.stopped) return;
-      if (this.wasOnline !== false) log("warn", `Machine ${this.machine.id} unreachable:`, error);
+      // Said once per outage, and once more whenever an unreadable answer is wrong in a new way.
+      const unreadable = error instanceof UnreadableAnswer ? error.message : null;
+      if (this.wasOnline !== false || (unreadable !== null && unreadable !== this.unreadable)) {
+        log("warn", `Machine ${this.machine.id} unreachable:`, error);
+      }
+      this.unreadable = unreadable;
       this.wasOnline = false;
       this.emit({ type: "status", online: false, error: describeRemoteFailure(error) });
     }
+  }
+
+  /** The machine as the config names it. */
+  private get name(): string {
+    return this.machine.name ?? this.machine.id;
+  }
+
+  /**
+   * Says once per container that its link was dropped. A container that is gone, or whose
+   * link is fine again, is forgotten, as the local collector forgets one that is removed.
+   */
+  private warnOfLinks(unlinked: ContainerInfo[]): void {
+    for (const container of unlinked) {
+      if (this.unlinked.has(container.id)) continue;
+      // The name is the other machine's to choose: quoted, so it cannot break out of its line.
+      const name = JSON.stringify(container.name.slice(0, 100));
+      log(
+        "warn",
+        `Ignoring the link ${this.name} sent for ${name}: a link cannot be a javascript:, data: or vbscript: address`,
+      );
+    }
+    this.unlinked = new Set(unlinked.map((container) => container.id));
   }
 
   async action(containerId: string, action: ContainerAction): Promise<void> {
@@ -259,6 +299,11 @@ export class RemoteSource implements MachineSource {
       reader.cancel().catch(() => {});
     }
   }
+}
+
+/** The agent answered, but not with a state this dot.dash can use. */
+class UnreadableAnswer extends Error {
+  override name = "UnreadableAnswer";
 }
 
 async function failureText(response: Response): Promise<string> {
