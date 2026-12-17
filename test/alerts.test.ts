@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Alerts, isCleanExit, type Notice, type Notifier, Ntfy, span } from "../src/server/alerts";
 import { parseConfig } from "../src/server/config";
 import { applyCheck, initialService } from "../src/server/services";
@@ -19,6 +19,11 @@ class Inbox implements Notifier {
     this.notices.push(notice);
   }
   stop() {}
+  outbox() {
+    return [];
+  }
+  restore() {}
+  onSettled() {}
   take(): string[] {
     return this.notices.splice(0).map((n) => `${n.kind}: ${n.title}. ${n.message}`);
   }
@@ -523,5 +528,263 @@ describe("Ntfy", () => {
     test("a notice the server refuses takes no other with it", async () => {
       expect(await overflow(401)).toEqual(["1", ...numbered(3, 201)]);
     });
+  });
+});
+
+describe("undelivered notices", () => {
+  const ROUTER = "services:\n  - name: Router\n    url: https://router.example\n";
+  const WATCHED = `machines:\n  - id: atlas\n  - id: nas\n    url: https://nas.example\n${ROUTER}`;
+  const HOUR = 3_600_000;
+
+  function statePath(): string {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+    dirs.push(dir);
+    return join(dir, "alerts-state.json");
+  }
+  const saved = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+  const waiting = (path: string): string[] =>
+    saved(path).outbox.map((queued: { notice: Notice }) => queued.notice.title);
+
+  /**
+   * One run of dot.dash over a state file: the alerts and the ntfy sender, as
+   * index.ts puts them together. `answer` is the status ntfy gives, 0 for none.
+   */
+  function run(path: string, clock: { t: number }, answer: () => number, yaml = NTFY + WATCHED) {
+    const config = parseConfig(yaml, "/config", {});
+    const tried: string[] = [];
+    const delivered: string[] = [];
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      const { title } = JSON.parse(String(init.body));
+      const status = answer();
+      tried.push(title);
+      if (status === 0) throw new Error("Unable to connect");
+      if (status === 200) delivered.push(title);
+      return new Response(null, { status });
+    }) as unknown as typeof fetch;
+    const ntfy = new Ntfy(fetcher, () => clock.t);
+    const alerts = new Alerts(ntfy, path, () => clock.t);
+    alerts.configure(config);
+    /** The named service after two failed checks, or after one that passed. */
+    const service = (name: string, ok: boolean) => {
+      const found = config.services.find((s) => s.name === name);
+      let state = initialService(found as never);
+      for (const t of ok ? [1] : [1, 2]) {
+        state = applyCheck(state, { ok, ms: ok ? 12 : null, message: ok ? null : "Timed out" }, t);
+      }
+      alerts.service(state);
+    };
+    return { alerts, ntfy, tried, delivered, service, stop: () => alerts.stop() };
+  }
+  /** Long enough for a publish that was started to be answered and the file written. */
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  test("one still waiting when dot.dash stops goes out after the restart, once", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const first = run(path, clock, () => 0);
+    first.service("Router", false);
+    await first.ntfy.flush();
+    expect(first.tried).toEqual(["Router is down"]);
+    expect(first.delivered).toEqual([]);
+    first.stop();
+
+    clock.t += 60_000;
+    const second = run(path, clock, () => 200);
+    await settled();
+    expect(second.delivered).toEqual(["Router is down"]);
+    // Still down and already said: the alert itself is not raised again.
+    second.service("Router", false);
+    await settled();
+    expect(second.delivered).toEqual(["Router is down"]);
+    second.stop();
+
+    const third = run(path, clock, () => 200);
+    third.service("Router", false);
+    await settled();
+    expect(third.tried).toEqual([]);
+    third.service("Router", true);
+    await settled();
+    expect(third.delivered).toEqual(["Router is back up"]);
+    third.stop();
+  });
+
+  test("several go out in the order they were raised, a recovery among them", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const first = run(path, clock, () => 0);
+    first.service("Router", false);
+    first.alerts.machineStatus("nas", false, "Connection refused");
+    clock.t += 61_000;
+    first.alerts.tick();
+    clock.t += 60_000;
+    first.service("Router", true);
+    await first.ntfy.flush();
+    expect(first.delivered).toEqual([]);
+    expect(waiting(path)).toEqual(["Router is down", "nas is unreachable", "Router is back up"]);
+    expect(Object.keys(saved(path).open)).toEqual(["machine:nas"]);
+    first.stop();
+
+    const second = run(path, clock, () => 200);
+    await settled();
+    expect(second.delivered).toEqual(["Router is down", "nas is unreachable", "Router is back up"]);
+    expect(waiting(path)).toEqual([]);
+    // The alert that was open is still known, so its recovery follows.
+    second.alerts.machineStatus("nas", true, null);
+    await settled();
+    expect(second.delivered.slice(3)).toEqual(["nas is back"]);
+    second.stop();
+  });
+
+  test("the state file holds the open alerts and the notices not delivered yet", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const { ntfy, service, stop } = run(path, clock, () => 503);
+    service("Router", false);
+    await ntfy.flush();
+    expect(saved(path)).toEqual({
+      open: { "service:router": { since: 1_000_000, firedAt: 1_000_000 } },
+      outbox: [
+        {
+          notice: {
+            kind: "down",
+            title: "Router is down",
+            message: "Failed 2 checks in a row: Timed out",
+          },
+          at: 1_000_000,
+        },
+      ],
+    });
+    // Written beside it and renamed over it, with nothing left behind.
+    expect(readdirSync(dirname(path))).toEqual(["alerts-state.json"]);
+    stop();
+  });
+
+  test("the six hours count from when it was raised, not from the restart", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const first = run(path, clock, () => 0);
+    first.service("Router", false);
+    await first.ntfy.flush();
+    first.stop();
+
+    clock.t += 5 * HOUR;
+    const second = run(path, clock, () => 0);
+    await settled();
+    expect(second.tried).toEqual(["Router is down"]);
+    expect(waiting(path)).toEqual(["Router is down"]);
+    // An hour and a bit after the restart, but more than six since it happened.
+    clock.t += HOUR + 1_000;
+    await second.ntfy.flush();
+    expect(second.tried).toEqual(["Router is down", "Router is down"]);
+    expect(waiting(path)).toEqual([]);
+    second.stop();
+
+    const third = run(path, clock, () => 200);
+    await settled();
+    expect(third.tried).toEqual([]);
+    third.stop();
+  });
+
+  test("no more are kept than the queue holds", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const names = Array.from({ length: 205 }, (_, i) => `s${i + 1}`);
+    const yaml = `${NTFY}services:\n${names.map((n) => `  - name: ${n}\n    url: https://${n}.example\n`).join("")}`;
+    const quiet = spyOn(console, "log").mockImplementation(() => {});
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const first = run(path, clock, () => 0, yaml);
+      for (const name of names) first.service(name, false);
+      await first.ntfy.flush();
+      // s1 was on its way, so s2 to s6 made room for the last five.
+      const kept = [names[0], ...names.slice(6)].map((name) => `${name} is down`);
+      expect(kept).toHaveLength(200);
+      expect(waiting(path)).toEqual(kept);
+      first.stop();
+
+      const second = run(path, clock, () => 200, yaml);
+      await settled();
+      expect(second.delivered).toEqual(kept);
+      expect(waiting(path)).toEqual([]);
+      second.stop();
+    } finally {
+      quiet.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
+  test("a state file from before notices were kept in it still loads", async () => {
+    const path = statePath();
+    writeFileSync(
+      path,
+      `${JSON.stringify({ "service:router": { since: 400_000, firedAt: 400_000 } }, null, 2)}\n`,
+    );
+    const clock = { t: 1_000_000 };
+    const { service, tried, delivered, stop } = run(path, clock, () => 200);
+    service("Router", false);
+    await settled();
+    expect(tried).toEqual([]);
+    service("Router", true);
+    await settled();
+    expect(delivered).toEqual(["Router is back up"]);
+    expect(saved(path)).toEqual({ open: {}, outbox: [] });
+    stop();
+  });
+
+  test("entries in the file that are not notices are left out", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const notice = { kind: "down", title: "Router is down", message: "Timed out" };
+    writeFileSync(
+      path,
+      JSON.stringify({
+        open: { "service:router": { since: 900_000, firedAt: 900_000 }, "service:x": null },
+        outbox: [null, "notice", { notice }, { at: 1 }, { notice, at: 900_000 }],
+      }),
+    );
+    const { service, delivered, stop } = run(path, clock, () => 200);
+    await settled();
+    expect(delivered).toEqual(["Router is down"]);
+    service("Router", false);
+    await settled();
+    expect(delivered).toEqual(["Router is down"]);
+    stop();
+  });
+
+  test("without ntfy set up nothing is sent, and the file is left alone", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const { alerts, service, tried, stop } = run(path, clock, () => 200, WATCHED);
+    service("Router", false);
+    alerts.machineStatus("nas", false, null);
+    clock.t += HOUR;
+    alerts.tick();
+    await settled();
+    expect(tried).toEqual([]);
+    expect(existsSync(path)).toBe(false);
+    stop();
+  });
+
+  test("what was waiting when ntfy is taken out of the config is dropped", async () => {
+    const path = statePath();
+    const clock = { t: 1_000_000 };
+    const first = run(path, clock, () => 0);
+    first.service("Router", false);
+    await first.ntfy.flush();
+    first.stop();
+
+    const errors: string[] = [];
+    const error = spyOn(console, "error").mockImplementation((line) => void errors.push(line));
+    try {
+      const second = run(path, clock, () => 200, WATCHED);
+      await settled();
+      expect(second.tried).toEqual([]);
+      expect(waiting(path)).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('Alert dropped, "Router is down": Alerts are not set up');
+      second.stop();
+    } finally {
+      error.mockRestore();
+    }
   });
 });

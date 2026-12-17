@@ -9,7 +9,8 @@ import { errorMessage, globToRegExp, log } from "./util";
  * dashboard watches is a condition that is failing, fine, or unknown for now.
  * A condition that keeps failing long enough sends one notice, and one more
  * when it has been fine long enough; nothing in between. Open alerts are kept
- * on disk, so a restart or a config reload does not send them again.
+ * on disk, so a restart or a config reload does not send them again, and so
+ * are the notices not delivered yet, so a restart does not lose them either.
  */
 
 export interface Notice {
@@ -18,11 +19,24 @@ export interface Notice {
   message: string;
 }
 
+/** A notice waiting to be delivered, and when it was raised. */
+export interface Queued {
+  notice: Notice;
+  at: number;
+}
+
 /** Where notices go. */
 export interface Notifier {
   configure(settings: AlertsConfig): void;
+  /** Takes a notice for delivery; it is in the outbox by the time this returns. */
   send(notice: Notice): void;
   stop(): void;
+  /** The notices not delivered yet, oldest first. */
+  outbox(): Queued[];
+  /** Takes back what an earlier run did not get to deliver. */
+  restore(queued: Queued[]): void;
+  /** Has `listener` called whenever a notice leaves the outbox, delivered or dropped. */
+  onSettled(listener: () => void): void;
 }
 
 /** What the hub tells the alerts about. */
@@ -162,7 +176,8 @@ export class Alerts implements AlertSink {
   private saveFailed = false;
 
   /**
-   * @param statePath where open alerts are kept between runs; null keeps them in memory only
+   * @param statePath where open alerts and undelivered notices are kept between runs;
+   *   null keeps them in memory only
    */
   constructor(
     private readonly notifier: Notifier,
@@ -170,6 +185,8 @@ export class Alerts implements AlertSink {
     private readonly now: () => number = Date.now,
   ) {
     this.load();
+    // A notice that went out must not be on file as waiting, or a restart would send it again.
+    this.notifier.onSettled(() => this.save());
   }
 
   configure(config: Config): void {
@@ -355,30 +372,35 @@ export class Alerts implements AlertSink {
     const open = this.open.get(key);
     if (reading.failing && !open && now - since >= rule.fireAfter) {
       this.open.set(key, { since, firedAt: now });
-      this.save();
       this.notifier.send({
         kind: "down",
         title: `${reading.subject} ${reading.what}`,
         message: reading.message,
       });
+      // One write for the open alert and its notice: a restart finds both or neither.
+      this.save();
     } else if (!reading.failing && open && now - since >= rule.clearAfter) {
       this.open.delete(key);
-      this.save();
       this.notifier.send({
         kind: "up",
         title: `${reading.subject} ${reading.what}`,
         message: `${reading.message}. Down for ${span(since - open.since)}.`,
       });
+      this.save();
     }
   }
 
   private load(): void {
     if (!this.statePath) return;
     try {
-      const saved = JSON.parse(readFileSync(this.statePath, "utf8")) as Record<string, OpenAlert>;
-      for (const [key, alert] of Object.entries(saved)) {
+      const saved = JSON.parse(readFileSync(this.statePath, "utf8")) as Record<string, unknown>;
+      // Before notices were kept here too, the file was the open alerts and nothing else.
+      const current = Array.isArray(saved.outbox);
+      const open = (current ? (saved.open ?? {}) : saved) as Record<string, OpenAlert | null>;
+      for (const [key, alert] of Object.entries(open)) {
         if (typeof alert?.since === "number") this.open.set(key, alert);
       }
+      if (current) this.notifier.restore((saved.outbox as unknown[]).filter(isQueued));
     } catch {
       // No alerts open yet, or a file that is not ours to read.
     }
@@ -389,7 +411,8 @@ export class Alerts implements AlertSink {
     try {
       mkdirSync(dirname(this.statePath), { recursive: true });
       const temporary = `${this.statePath}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify(Object.fromEntries(this.open), null, 2)}\n`);
+      const state = { open: Object.fromEntries(this.open), outbox: this.notifier.outbox() };
+      writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`);
       renameSync(temporary, this.statePath);
       this.saveFailed = false;
     } catch (error) {
@@ -401,7 +424,21 @@ export class Alerts implements AlertSink {
   }
 }
 
-/** A notice not delivered within this long is dropped; it would only confuse by then. */
+/** Whether an entry read from the state file is a notice that can be sent. */
+function isQueued(entry: unknown): entry is Queued {
+  const { notice, at } = (entry ?? {}) as Partial<Queued>;
+  return (
+    typeof at === "number" &&
+    (notice?.kind === "down" || notice?.kind === "up") &&
+    typeof notice.title === "string" &&
+    typeof notice.message === "string"
+  );
+}
+
+/**
+ * A notice not delivered this long after it was raised is dropped; it would
+ * only confuse by then.
+ */
 const GIVE_UP_MS = 6 * 3_600_000;
 const RETRY_MS = 30_000;
 const MAX_QUEUE = 200;
@@ -411,12 +448,6 @@ const MAX_QUEUE = 200;
  * one that can never be delivered must not hold up those behind it.
  */
 const REFUSALS = new Set([400, 401, 403, 413]);
-
-/** A notice waiting to be delivered, and when it was raised. */
-interface Queued {
-  notice: Notice;
-  at: number;
-}
 
 /** Publishes notices to a self-hosted ntfy server, retrying while it cannot be reached. */
 export class Ntfy implements Notifier {
@@ -429,17 +460,35 @@ export class Ntfy implements Notifier {
   private retry: ReturnType<typeof setTimeout> | undefined;
   /** Why the last attempt failed, so the log says it once and again only when it changes. */
   private failing: string | null = null;
+  private settled: () => void = () => {};
 
-  constructor(private readonly fetcher: typeof fetch = fetch) {}
+  constructor(
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   configure(settings: AlertsConfig): void {
     this.settings = settings.ntfy ?? null;
     this.link = settings.link ?? null;
+    // What an earlier run left behind, or what waited on a wrong address, goes out now.
+    if (this.queue.length > 0) void this.flush();
+  }
+
+  outbox(): Queued[] {
+    return [...this.queue];
+  }
+
+  restore(queued: Queued[]): void {
+    this.queue = [...queued, ...this.queue].slice(-MAX_QUEUE);
+  }
+
+  onSettled(listener: () => void): void {
+    this.settled = listener;
   }
 
   send(notice: Notice): void {
     log("info", `Alert: ${notice.title}. ${notice.message}`);
-    this.queue.push({ notice, at: Date.now() });
+    this.queue.push({ notice, at: this.now() });
     if (this.queue.length > MAX_QUEUE) {
       // The oldest makes room, but never the one on its way: it may yet
       // arrive, and is tried again if it does not.
@@ -474,7 +523,7 @@ export class Ntfy implements Notifier {
         if (this.failing) log("info", "ntfy is answering again");
         this.failing = null;
       } catch (error) {
-        if (error instanceof Refused || Date.now() - item.at > GIVE_UP_MS) {
+        if (error instanceof Refused || this.now() - item.at > GIVE_UP_MS) {
           log("error", `Alert dropped, "${item.notice.title}":`, error);
           this.remove(item);
           continue;
@@ -495,6 +544,7 @@ export class Ntfy implements Notifier {
   private remove(item: Queued): void {
     const index = this.queue.indexOf(item);
     if (index >= 0) this.queue.splice(index, 1);
+    this.settled();
   }
 
   private async publish(notice: Notice): Promise<void> {
