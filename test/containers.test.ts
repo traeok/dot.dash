@@ -154,6 +154,21 @@ describe("ContainerCollector", () => {
     expect(me?.self).toBe(true);
   });
 
+  test("a container is muted by label or override, and the override wins", async () => {
+    const entries = [
+      entry("labelled", { Labels: { "dotdash.alerts": "false" } }),
+      entry("overridden"),
+      entry("unmuted", { Labels: { "dotdash.alerts": "false" } }),
+      entry("plain"),
+    ];
+    const { collector: c } = collector(
+      entries,
+      "containers:\n  overrides:\n    overridden:\n      alerts: false\n    unmuted:\n      alerts: true\n",
+    );
+    const muted = Object.fromEntries((await c.poll()).map((x) => [x.name, x.muted]));
+    expect(muted).toEqual({ labelled: true, overridden: true, unmuted: false, plain: false });
+  });
+
   test("a container is inspected again only when its state changes", async () => {
     const entries = [entry("app")];
     const { collector: c, calls } = collector(entries, "");

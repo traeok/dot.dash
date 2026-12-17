@@ -8,6 +8,7 @@ import type {
   ServiceState,
   StreamEvent,
 } from "../shared/types";
+import type { AlertSink } from "./alerts";
 import type { Config, Env } from "./config";
 import { DEMO_MACHINES, DemoServices, DemoSource } from "./demo";
 import { ServiceMonitor } from "./services";
@@ -55,10 +56,14 @@ export class Hub {
   constructor(
     readonly config: Config,
     private readonly env: Env,
+    private readonly alerts: AlertSink | null = null,
   ) {
     const { interval, history } = config.sample;
     this.historyCap = Math.ceil(history / interval);
-    const onService = (service: ServiceState) => this.broadcast({ type: "svc", service });
+    const onService = (service: ServiceState) => {
+      this.broadcast({ type: "svc", service });
+      this.alerts?.service(service);
+    };
 
     if (env.demo) {
       for (const spec of DEMO_MACHINES) {
@@ -137,6 +142,7 @@ export class Hub {
       state.online = event.online;
       state.error = event.error;
       this.broadcast({ type: "status", id, online: event.online, error: event.error });
+      this.alerts?.machineStatus(id, event.online, event.error);
       return;
     }
 
@@ -180,6 +186,7 @@ export class Hub {
     state.containers = event.containers;
     // Browsers keep their own copy of the sparkline history and append to it.
     this.broadcast({ type: "ctr", id, docker: event.docker, containers: event.containers });
+    this.alerts?.containers(id, event.docker, event.containers);
   }
 
   private withHistory(machine: Machine): ContainerInfo[] {

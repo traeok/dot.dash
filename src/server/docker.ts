@@ -27,6 +27,7 @@ export interface DockerInspect {
     StartedAt?: string;
     FinishedAt?: string;
     ExitCode?: number;
+    OOMKilled?: boolean;
     Health?: { Status?: string };
   };
 }

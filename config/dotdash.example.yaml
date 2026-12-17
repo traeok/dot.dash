@@ -22,10 +22,15 @@ machines:
     # name: atlas            # defaults to the hostname
     # host: atlas.tail1234.ts.net   # used to link published ports; defaults to the address you browse to
     # mounts: [/, /mnt/media]       # show only these in the storage tile
+    # alerts: false                 # see "alerts" below
   # - id: nas
   #   name: nas
   #   url: https://nas.tail1234.ts.net
   #   token: ${NAS_AGENT_TOKEN}
+  #   alerts:
+  #     offline: true      # when it stops answering for longer than alerts.offlineAfter
+  #     containers: true   # when Docker stops answering or a container fails
+  #     mute: [job-*]      # container names to leave out, * and ? are wildcards
 
 containers:
   # Names to leave off the dashboard. * and ? are wildcards.
@@ -45,6 +50,7 @@ containers:
   #     dotdash.icon: di:jellyfin
   #     dotdash.group: Media
   #     dotdash.hide: "true"
+  #     dotdash.alerts: "false"   # never alert about this one
   #
   # What is written here wins over labels.
   overrides: {}
@@ -54,6 +60,8 @@ containers:
   #    icon: di:jellyfin
   #  watchtower:
   #    hide: true
+  #  backup:
+  #    alerts: false
 
 # Things to keep an eye on that are not necessarily containers: sites, APIs,
 # the router, a NAS share. Each is checked on its own interval and keeps its
@@ -80,6 +88,7 @@ services: []
 #  - name: NAS shares
 #    tcp: nas.lan:445 # just see whether the port answers
 #    group: Network
+#    alerts: false # leave it out of alerts
 
 # Icons, wherever one is accepted:
 #   di:jellyfin              an icon from the dashboard-icons collection, loaded from jsDelivr
@@ -95,6 +104,24 @@ actions:
   # let anyone who can reach the dashboard act.
   allow: []
   #  - you@example.com
+
+# Push notifications through your own ntfy server when something goes down, and
+# once more when it is back; nothing in between. Off until ntfy is set. What
+# counts as down:
+#   a machine with a url    no answer for longer than offlineAfter
+#   Docker                  no answer for 30 seconds
+#   a container             exits with an error, dies, keeps restarting or turns
+#                           unhealthy; it is back after running for 30 seconds.
+#                           A stop (exit 0, or the signals docker stop sends) is quiet.
+#   a service               two failed checks in a row
+# Turn them off per machine, service or container with `alerts: false`.
+# alerts:
+#   ntfy:
+#     url: https://ntfy.tail1234.ts.net
+#     topic: dotdash
+#     token: ${NTFY_TOKEN} # when the server asks for one to publish
+#   link: https://atlas.tail1234.ts.net # where tapping a notification goes
+#   offlineAfter: 1m # 10s to 1h
 
 # The desktop arrangement, on a grid 12 columns wide and 8 rows tall. Leave this
 # out for the designed layout. Types: cpu, memory, network, storage, host,

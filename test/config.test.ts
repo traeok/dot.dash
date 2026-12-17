@@ -16,6 +16,7 @@ describe("parseConfig", () => {
     expect(config.actions).toEqual({ enabled: true, allow: [] });
     expect(config.services).toEqual([]);
     expect(config.layout).toBeNull();
+    expect(config.alerts).toEqual({ offlineAfter: 60_000 });
   });
 
   test("the example file is valid", async () => {
@@ -38,6 +39,27 @@ describe("parseConfig", () => {
     ]);
     expect(config.services[2]).toMatchObject({ insecure: true, interval: 60_000, method: "HEAD" });
     expect(config.layout).toHaveLength(7);
+  });
+
+  test("the commented alerts in the example file are valid once uncommented", async () => {
+    const example = await readFile(join(import.meta.dir, "../config/dotdash.example.yaml"), "utf8");
+    const alerts = /^# alerts:\n((?:#.*\n)+)/m.exec(example)?.[1] ?? "";
+    const nas = /^ {2}# - id: nas\n((?: {2}#.*\n)+)/m.exec(example)?.[1] ?? "";
+    const uncomment = (block: string) => block.replace(/^( *)# ?/gm, "$1");
+    const config = parse(
+      `machines:\n  - id: local\n  - id: nas\n${uncomment(nas)}alerts:\n${uncomment(alerts)}`,
+      { NAS_AGENT_TOKEN: "x", NTFY_TOKEN: "y" },
+    );
+    expect(config.alerts).toEqual({
+      ntfy: { url: "https://ntfy.tail1234.ts.net", topic: "dotdash", token: "y" },
+      link: "https://atlas.tail1234.ts.net",
+      offlineAfter: 60_000,
+    });
+    expect(config.machines[1]?.alerts).toEqual({
+      offline: true,
+      containers: true,
+      mute: ["job-*"],
+    });
   });
 
   test("durations accept units and are kept within bounds", () => {

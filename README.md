@@ -239,6 +239,101 @@ browser remembers which you were looking at.
 
 ![Two machines side by side with the services next to them](docs/screenshot-machines.jpg)
 
+### Alerts
+
+dot.dash can send a push notification to your phone when something goes down,
+and one more when it is back, with nothing in between. It publishes to an
+[ntfy](https://ntfy.sh) server you run yourself; the ntfy app on your phone
+subscribes to it.
+
+```yaml
+alerts:
+  ntfy:
+    url: https://ntfy.your-tailnet.ts.net
+    topic: dotdash
+    token: ${NTFY_TOKEN}
+  link: https://server.your-tailnet.ts.net # where tapping a notification goes
+```
+
+What counts as down:
+
+| What        | Down when                                                                             | Back when                                              |
+| ----------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| A machine   | Read through its agent and unanswered for a minute (`offlineAfter`)                   | It answers                                             |
+| Docker      | Not answering for 30 seconds                                                          | It answers                                             |
+| A container | It exits with an error, runs out of memory, dies, keeps restarting or turns unhealthy | It has run for 30 seconds, stopped cleanly, or is gone |
+| A service   | Two checks in a row fail                                                              | A check succeeds                                       |
+
+Stopping a container is not an error: an exit code of 0, or of the signals
+`docker stop` and `docker kill` send (130, 137 and 143), stays quiet unless
+Docker says the kernel killed it for memory. A container that crashes and is
+restarted over and over is one alert, since it is only back once it stays up.
+While a machine is not answering, nothing is said about its containers.
+
+Turn alerts off where you do not want them:
+
+```yaml
+machines:
+  - id: local
+  - id: laptop # often off on purpose
+    url: https://laptop.your-tailnet.ts.net
+    token: ${LAPTOP_AGENT_TOKEN}
+    alerts: false
+  - id: nas
+    url: https://nas.your-tailnet.ts.net
+    token: ${NAS_AGENT_TOKEN}
+    alerts:
+      mute: [backup-*] # container names, * and ? are wildcards
+
+services:
+  - name: Router
+    url: https://192.168.1.1
+    alerts: false
+```
+
+A single container can also be muted with the label `dotdash.alerts: "false"`,
+or `alerts: false` under `containers.overrides` on the machine it runs on.
+
+Alerts that are open are kept in `alerts-state.json` next to the config file,
+so restarting dot.dash or editing the config does not send them again. A
+notice that cannot be delivered is tried again every 30 seconds for up to six
+hours.
+
+#### Who watches the watcher
+
+A dot.dash cannot report its own machine going down. Have a dot.dash on a
+second machine read the first one and alert only on whether it answers, so
+the two do not both report the same containers:
+
+```yaml
+# On the second machine
+machines:
+  - id: local
+    alerts: false # the main dashboard reports on this machine
+  - id: main
+    url: https://main.your-tailnet.ts.net
+    token: ${MAIN_AGENT_TOKEN}
+    alerts: { containers: false }
+alerts:
+  ntfy: { url: https://ntfy.your-tailnet.ts.net, topic: dotdash, token: "${NTFY_TOKEN}" }
+```
+
+The main machine needs `DOTDASH_AGENT_TOKEN` set for that, as in
+[More machines](#more-machines).
+
+#### Where to run ntfy
+
+Not on a machine it reports on. If ntfy runs on the main machine, the alert
+that the main machine is down has nowhere to go, and the same holds for the
+second machine. A small cloud server on your tailnet suits it: it stays up
+through power and internet outages at home, which are exactly when you want
+to hear something. Run it with `auth-default-access: deny-all`, give dot.dash
+a token that may only publish to the topic, and publish it with
+`tailscale serve` like dot.dash. A phone with Tailscale connected then reaches
+it; on iPhone, also set `upstream-base-url: https://ntfy.sh` in ntfy's
+`server.yml` so iOS delivers notifications instantly. Only a message id goes
+through ntfy.sh; the phone fetches the text from your server.
+
 ### Environment
 
 | Variable              | Default                       | Meaning                                             |

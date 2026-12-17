@@ -33,6 +33,10 @@ export interface ContainerInfo {
   state: ContainerState;
   health: Health;
   exitCode: number | null;
+  /** The kernel killed it for running out of memory. */
+  oomKilled: boolean;
+  /** Left out of alerts, by a `dotdash.alerts: "false"` label or a config override. */
+  muted: boolean;
   /** Epoch milliseconds. */
   startedAt: number | null;
   finishedAt: number | null;
