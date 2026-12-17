@@ -295,9 +295,15 @@ A single container can also be muted with the label `dotdash.alerts: "false"`,
 or `alerts: false` under `containers.overrides` on the machine it runs on.
 
 Alerts that are open are kept in `alerts-state.json` next to the config file,
-so restarting dot.dash or editing the config does not send them again. A
-notice that cannot be delivered is tried again every 30 seconds for up to six
-hours.
+so restarting dot.dash or editing the config does not send them again. Notices
+that have not been delivered yet are kept there too, so they still go out, in
+order, if dot.dash restarts while ntfy cannot be reached.
+
+A notice that cannot be delivered is tried again every 30 seconds, for up to
+six hours from when it was raised; at most 200 wait at a time, and the oldest
+make room after that. A redirect is not a delivery: the notice waits, and the
+log says which address to set `alerts.ntfy.url` to. Only an answer that says
+the request itself is wrong (400, 401, 403 or 413) drops a notice at once.
 
 #### Who watches the watcher
 
