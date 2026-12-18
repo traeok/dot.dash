@@ -648,6 +648,56 @@ describe("after a suspend, or the clock set forward", () => {
   });
 });
 
+describe("after the clock is set back", () => {
+  const HOUR = 3_600_000;
+  const NAS_DOWN = "down: nas is unreachable. No answer for over 1 minute: Connection refused";
+
+  test("a machine still unreachable is reported one wait after the step, not an hour later", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(10_000);
+    clock.t -= HOUR;
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+  });
+
+  test("a container running again is back one wait after the step, not an hour later", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    expect(inbox.take()).toHaveLength(1);
+    alerts.containers("nas", UP, [container("app")]);
+    after(10_000);
+    clock.t -= HOUR;
+    alerts.containers("nas", UP, [container("app")]);
+    after(25_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    const taken = inbox.take();
+    expect(taken).toHaveLength(1);
+    expect(taken[0]).toStartWith("up: app on nas is back. Running again.");
+  });
+
+  test("a suspend soon after the step is still a gap", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(20_000);
+    clock.t -= HOUR;
+    alerts.machineStatus("nas", false, "Connection refused");
+    // Asleep for 20 minutes before the next tick: shorter than the step.
+    clock.t += 20 * 60_000;
+    alerts.tick();
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+  });
+});
+
 describe("Ntfy", () => {
   const settings = parseConfig(
     `alerts:\n  ntfy:\n    url: https://ntfy.example/\n    topic: dotdash\n    token: tk_secret\n  link: https://atlas.example\n`,

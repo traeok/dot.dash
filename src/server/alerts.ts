@@ -232,6 +232,8 @@ export class Alerts implements AlertSink {
    * Open alerts stay open, for what is heard next to settle.
    */
   private skipGap(now: number): void {
+    // A clock set back must not turn this off until it catches up.
+    if (this.ticked > now) this.ticked = now;
     if (now - this.ticked <= GAP_MS) return;
     for (const key of this.tracked.keys()) this.hold(key);
     // Noticed once: readings heard before the next tick count from here.
@@ -397,6 +399,8 @@ export class Alerts implements AlertSink {
   private evaluate(key: string, now: number): void {
     const tracked = this.tracked.get(key);
     if (!tracked?.reading) return;
+    // After the clock is set back, a wait starts over rather than lasting until it catches up.
+    if (tracked.since > now) tracked.since = now;
     const { reading, rule, since } = tracked;
     const open = this.open.get(key);
     if (reading.failing && !open && now - since >= rule.fireAfter) {

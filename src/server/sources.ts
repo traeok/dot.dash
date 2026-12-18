@@ -119,7 +119,9 @@ export class LocalSource implements MachineSource {
   private async pollContainers(): Promise<void> {
     if (!this.collector || this.pollingContainers || this.stopped) return;
     // While Docker is unreachable, ask again every 15 seconds rather than every tick.
-    if (this.dockerDownSince && Date.now() - this.dockerDownSince < 15_000) return;
+    // Less than none has passed when the clock was set back: that counts as expired.
+    const downFor = Date.now() - this.dockerDownSince;
+    if (this.dockerDownSince && downFor >= 0 && downFor < 15_000) return;
     this.pollingContainers = true;
     try {
       const containers = await this.collector.poll();
