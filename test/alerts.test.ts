@@ -156,6 +156,59 @@ describe("machines", () => {
     after(3_600_000);
     expect(inbox.take()).toEqual([]);
   });
+
+  test("what was heard before alerts were switched off says nothing once they are back", () => {
+    const { alerts, inbox, after } = setup();
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(30_000);
+    reload(MACHINES);
+    // Back at once, but with alerts off nobody is listening.
+    alerts.machineStatus("nas", true, null);
+    after(3 * 3_600_000);
+    reload(`${NTFY}${MACHINES}`);
+    after(5_000);
+    expect(inbox.take()).toEqual([]);
+    // What is heard from then on counts as usual.
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(30_000);
+    expect(inbox.take()).toEqual([]);
+    after(31_000);
+    expect(inbox.take()).toEqual([
+      "down: nas is unreachable. No answer for over 1 minute: Connection refused",
+    ]);
+  });
+
+  test("an alert open while alerts were off recovers once they are back and it answers", () => {
+    const { alerts, inbox, after } = setup();
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(61_000);
+    expect(inbox.take()).toHaveLength(1);
+    reload(MACHINES);
+    after(3_600_000);
+    reload(`${NTFY}${MACHINES}`);
+    after(5_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", true, null);
+    expect(inbox.take()).toEqual(["up: nas is back. Answering again. Down for 1 hour 1 minute."]);
+  });
+
+  test("an alert open while alerts were off is not sent again when it is still down", () => {
+    const { alerts, inbox, after } = setup();
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(61_000);
+    expect(inbox.take()).toHaveLength(1);
+    reload(MACHINES);
+    after(3_600_000);
+    reload(`${NTFY}${MACHINES}`);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(120_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", true, null);
+    expect(inbox.take()).toEqual(["up: nas is back. Answering again. Down for 1 hour 3 minutes."]);
+  });
 });
 
 describe("containers", () => {
@@ -208,6 +261,25 @@ describe("containers", () => {
     expect(inbox.take()).toEqual([]);
     after(2_000);
     expect(inbox.take()).toEqual(["up: app on nas is back. Running again. Down for 2 minutes."]);
+  });
+
+  test("a container on its way back when alerts were switched off is not reported back", () => {
+    const { alerts, inbox, after } = setup();
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    expect(inbox.take()).toHaveLength(1);
+    alerts.containers("nas", UP, [container("app")]);
+    after(10_000);
+    reload(MACHINES);
+    // Dead again, but with alerts off nobody is listening.
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    after(3_600_000);
+    reload(`${NTFY}${MACHINES}`);
+    after(5_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    after(60_000);
+    expect(inbox.take()).toEqual([]);
   });
 
   test("a failed container that is removed is reported gone", () => {

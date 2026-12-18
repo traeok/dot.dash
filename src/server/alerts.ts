@@ -198,6 +198,9 @@ export class Alerts implements AlertSink {
     this.services = new Map(config.services.map((s) => [s.id, s.alerts !== false]));
     // Whatever is no longer watched is let go without a word.
     for (const key of this.keys()) if (!this.watched(key)) this.forget(key);
+    // While alerts are off nothing is heard, so what was heard last says nothing by the
+    // time they are back. Open alerts stay open, for what is heard next to settle.
+    if (!this.enabled) for (const key of this.tracked.keys()) this.hold(key);
   }
 
   start(): void {
