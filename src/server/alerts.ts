@@ -492,6 +492,8 @@ export class Ntfy implements Notifier {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
+    /** How long one request may go unanswered before it is given up and tried again later. */
+    private readonly timeout: number = 10_000,
   ) {}
 
   configure(settings: AlertsConfig): void {
@@ -597,7 +599,7 @@ export class Ntfy implements Notifier {
         tags: [down ? "rotating_light" : "white_check_mark"],
         ...(this.link ? { click: this.link } : {}),
       }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(this.timeout),
     });
     await response.body?.cancel();
     if (response.ok) return;

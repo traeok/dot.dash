@@ -188,3 +188,68 @@ describe("agent endpoints", () => {
     expect(response.status).toBe(403);
   });
 });
+
+describe("the alert configuration", () => {
+  // Made up, and each one distinct, so finding any of them anywhere means it leaked.
+  const secret = {
+    token: "tk_leakcheck_9f3c2e",
+    topic: "leakcheck-topic-7d41",
+    host: "leakcheck-ntfy-5b2a.example",
+    link: "https://leakcheck-link-83e0.example/board",
+    agent: "leakcheck-agent-c6a1",
+  };
+  const yaml = [
+    "alerts:",
+    "  ntfy:",
+    `    url: https://${secret.host}:8443/base`,
+    `    topic: ${secret.topic}`,
+    `    token: ${secret.token}`,
+    `  link: ${secret.link}`,
+    "",
+  ].join("\n");
+
+  test("never leaves the server: not in the state, the stream or the agent's answer", async () => {
+    // Read as written, so there is something to find if it leaks.
+    expect(parseConfig(yaml, "/nonexistent", {}).alerts).toMatchObject({
+      ntfy: { url: `https://${secret.host}:8443/base`, topic: secret.topic, token: secret.token },
+      link: secret.link,
+    });
+    const { call } = dashboard(yaml, { DOTDASH_AGENT_TOKEN: secret.agent });
+
+    const state = await (await call("/api/state")).text();
+
+    const stream = await call("/api/stream");
+    const reader = stream.body?.getReader();
+    let text = "";
+    while (reader && !text.includes("\n\n")) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    await reader?.cancel();
+    const event = text.slice(0, text.indexOf("\n\n"));
+    const init = JSON.parse(/^data: (.*)$/m.exec(event)?.[1] ?? "{}");
+    expect(init.type).toBe("init");
+
+    const agent = await call("/api/agent/state", {
+      headers: { authorization: `Bearer ${secret.agent}` },
+    });
+    expect(agent.status).toBe(200);
+    const agentState = await agent.text();
+
+    for (const [where, body] of [
+      ["/api/state", state],
+      ["/api/stream", event],
+      ["/api/agent/state", agentState],
+    ] as const) {
+      const found = Object.entries(secret)
+        .filter(([, value]) => body.includes(value))
+        .map(([name]) => name);
+      expect({ where, found }).toEqual({ where, found: [] });
+    }
+    expect(Object.keys(JSON.parse(state))).not.toContain("alerts");
+    expect(Object.keys(init)).not.toContain("alerts");
+    expect(Object.keys(init.state)).not.toContain("alerts");
+    expect(Object.keys(JSON.parse(agentState))).not.toContain("alerts");
+  });
+});

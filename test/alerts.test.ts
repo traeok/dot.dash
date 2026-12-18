@@ -540,6 +540,92 @@ describe("Ntfy", () => {
     ntfy.stop();
   });
 
+  test("a request left unanswered is given up after the timeout, and the notice is kept", async () => {
+    let answering = false;
+    const calls: { init: RequestInit }[] = [];
+    const fetcher = ((_url: string, init: RequestInit) => {
+      calls.push({ init });
+      if (answering) return Promise.resolve(new Response(null, { status: 200 }));
+      // A server that took the connection and never answers: only the sender's own timeout ends it.
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    }) as unknown as typeof fetch;
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line) => void warnings.push(line));
+    const ntfy = new Ntfy(fetcher, Date.now, 20);
+    const notice: Notice = { kind: "down", title: "nas is unreachable", message: "No answer" };
+    try {
+      ntfy.configure(settings);
+      ntfy.send(notice);
+      await ntfy.flush();
+      expect(titles(calls)).toEqual(["nas is unreachable"]);
+      expect(ntfy.outbox().map((queued) => queued.notice)).toEqual([notice]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("Could not deliver to ntfy, will keep trying:");
+      expect(warnings[0]).toContain("timed out");
+
+      answering = true;
+      await ntfy.flush();
+      expect(titles(calls)).toEqual(["nas is unreachable", "nas is unreachable"]);
+      expect(ntfy.outbox()).toEqual([]);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      ntfy.stop();
+      warn.mockRestore();
+    }
+  });
+
+  test("a server that cannot be reached is tried again, and the log says so once each way", async () => {
+    // What fetch does when nothing answers at the address, twice, and then the server is back.
+    const answers: (number | "unreachable")[] = ["unreachable", "unreachable", 200];
+    const calls: { init: RequestInit }[] = [];
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      calls.push({ init });
+      const answer = answers.shift() ?? 200;
+      if (answer === "unreachable")
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      return new Response(null, { status: answer });
+    }) as unknown as typeof fetch;
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line) => void warnings.push(line));
+    const info = spyOn(console, "log").mockImplementation((line) => void infos.push(line));
+    const ntfy = new Ntfy(fetcher);
+    const notice: Notice = { kind: "down", title: "nas is unreachable", message: "No answer" };
+    const answeringAgain = () => infos.filter((line) => line.endsWith("ntfy is answering again"));
+    try {
+      ntfy.configure(settings);
+      ntfy.send(notice);
+      await ntfy.flush();
+      await ntfy.flush();
+      expect(calls).toHaveLength(2);
+      expect(ntfy.outbox().map((queued) => queued.notice)).toEqual([notice]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
+        "Could not deliver to ntfy, will keep trying: Unable to connect.",
+      );
+      expect(answeringAgain()).toEqual([]);
+
+      await ntfy.flush();
+      expect(ntfy.outbox()).toEqual([]);
+      expect(answeringAgain()).toHaveLength(1);
+      // Delivered once: there is nothing left to send.
+      await ntfy.flush();
+      expect(titles(calls)).toEqual([
+        "nas is unreachable",
+        "nas is unreachable",
+        "nas is unreachable",
+      ]);
+      expect(warnings).toHaveLength(1);
+      expect(answeringAgain()).toHaveLength(1);
+    } finally {
+      ntfy.stop();
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   describe("a notice delivered late", () => {
     const MINUTE = 60_000;
     const HOUR = 60 * MINUTE;
