@@ -15,6 +15,9 @@ import { LinuxSystemReader, type VitalsReader } from "./system";
 import { DarwinSystemReader } from "./system-darwin";
 import { errorMessage, every, log } from "./util";
 
+/** While Docker is not answering it is asked this often: what the alert engine is told must never be more than a few seconds old. */
+const DOCKER_RETRY_MS = 5_000;
+
 export type SourceEvent =
   | { type: "sys"; info: MachineInfo | null; sample: SystemSample; fs: FsUsage[] }
   | { type: "ctr"; docker: DockerStatus; containers: ContainerInfo[] }
@@ -61,6 +64,8 @@ export class LocalSource implements MachineSource {
   private fsAt = 0;
   private dockerVersion: string | null = null;
   private dockerDownSince = 0;
+  /** Asks a Docker that is not answering again, whatever the container loop's interval. */
+  private dockerRetry: ReturnType<typeof setTimeout> | undefined;
   private pollingContainers = false;
   private stopped = false;
 
@@ -94,6 +99,7 @@ export class LocalSource implements MachineSource {
 
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.dockerRetry);
     for (const stop of this.stops) stop();
     this.stops = [];
     this.system.stop();
@@ -116,12 +122,13 @@ export class LocalSource implements MachineSource {
     this.emit({ type: "status", online: true, error: null });
   }
 
-  private async pollContainers(): Promise<void> {
+  /** @param retry asked by the retry timer, which keeps its own time */
+  private async pollContainers(retry = false): Promise<void> {
     if (!this.collector || this.pollingContainers || this.stopped) return;
-    // While Docker is unreachable, ask again every 15 seconds rather than every tick.
+    // While Docker is unreachable, the retry timer asks it again; the loop does not ask sooner.
     // Less than none has passed when the clock was set back: that counts as expired.
     const downFor = Date.now() - this.dockerDownSince;
-    if (this.dockerDownSince && downFor >= 0 && downFor < 15_000) return;
+    if (!retry && this.dockerDownSince && downFor >= 0 && downFor < DOCKER_RETRY_MS) return;
     this.pollingContainers = true;
     try {
       const containers = await this.collector.poll();
@@ -132,12 +139,15 @@ export class LocalSource implements MachineSource {
       }
       if (this.stopped) return;
       this.dockerDownSince = 0;
+      clearTimeout(this.dockerRetry);
       this.emit({ type: "ctr", docker: { available: true, error: null }, containers });
     } catch (error) {
       if (this.stopped) return;
       if (!this.dockerDownSince) log("warn", "Docker unavailable:", error);
       this.dockerDownSince = Date.now();
       this.dockerVersion = null;
+      clearTimeout(this.dockerRetry);
+      this.dockerRetry = setTimeout(() => void this.pollContainers(true), DOCKER_RETRY_MS);
       const message = error instanceof DockerError ? error.message : errorMessage(error);
       this.emit({ type: "ctr", docker: { available: false, error: message }, containers: [] });
     } finally {
