@@ -60,6 +60,11 @@ interface Rule {
   fireAfter: number;
   /** How long it has to be fine again before the recovery goes out. */
   clearAfter: number;
+  /**
+   * The alert goes out only with a reading that still fails once the wait is over, never
+   * from a tick: by then the last reading may be older than the wait.
+   */
+  fireOnReading?: boolean;
 }
 
 interface Tracked {
@@ -76,8 +81,11 @@ interface OpenAlert {
   since: number;
 }
 
-/** Docker has to stay unanswering this long; one slow reply is not an outage. */
-const DOCKER_RULE: Rule = { fireAfter: 30_000, clearAfter: 0 };
+/**
+ * Docker has to stay unanswering this long; one slow reply is not an outage. A remote machine
+ * repeats its last known status at every poll, so only a reading after the wait says it lasted.
+ */
+const DOCKER_RULE: Rule = { fireAfter: 30_000, clearAfter: 0, fireOnReading: true };
 /** A container has to stay up this long to count as back, so a crash loop is one alert. */
 const CONTAINER_RULE: Rule = { fireAfter: 0, clearAfter: 30_000 };
 const SERVICE_RULE: Rule = { fireAfter: 0, clearAfter: 0 };
@@ -234,7 +242,7 @@ export class Alerts implements AlertSink {
     this.skipGap(now);
     this.ticked = now;
     if (!this.enabled) return;
-    for (const key of this.tracked.keys()) this.evaluate(key, now);
+    for (const key of this.tracked.keys()) this.evaluate(key, now, false);
   }
 
   /**
@@ -420,7 +428,7 @@ export class Alerts implements AlertSink {
       rule,
       since: changed ? now : previous.since,
     });
-    this.evaluate(key, now);
+    this.evaluate(key, now, true);
   }
 
   private hold(key: string): void {
@@ -433,14 +441,16 @@ export class Alerts implements AlertSink {
     if (this.open.delete(key)) this.save();
   }
 
-  private evaluate(key: string, now: number): void {
+  /** @param heard whether a reading has just come in, rather than a tick */
+  private evaluate(key: string, now: number, heard: boolean): void {
     const tracked = this.tracked.get(key);
     if (!tracked?.reading) return;
     // After the clock is set back, a wait starts over rather than lasting until it catches up.
     if (tracked.since > now) tracked.since = now;
     const { reading, rule, since } = tracked;
     const open = this.open.get(key);
-    if (reading.failing && !open && now - since >= rule.fireAfter) {
+    const mayFire = heard || !rule.fireOnReading;
+    if (reading.failing && !open && mayFire && now - since >= rule.fireAfter) {
       this.open.set(key, { since });
       this.notifier.send({
         kind: "down",
