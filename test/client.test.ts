@@ -9,6 +9,7 @@ import {
   shortImage,
   splitBytes,
 } from "../src/client/lib/format";
+import { CONTAINER_HISTORY, withHistory } from "../src/client/lib/history";
 import {
   ALL_MACHINES,
   fullestDisk,
@@ -146,5 +147,71 @@ describe("every machine", () => {
       container("crashed", { state: "exited", exitCode: 1 }),
     ];
     expect(troubled(list).map((c) => c.name)).toEqual(["sick", "crashed"]);
+  });
+});
+
+describe("container history in the browser", () => {
+  // As the first snapshot hands it over: the hub's history, the latest reading on top.
+  const known = {
+    id: "4f1d0c9a7b2e",
+    cpu: 5,
+    mem: 100,
+    netRx: 300,
+    netTx: 30,
+    cpuHistory: [4, 5],
+    memHistory: [90, 100],
+    netRxHistory: [200, 300],
+    netTxHistory: [20, 30],
+  } as unknown as ContainerInfo;
+  // A `ctr` event carries the latest reading only.
+  const reading = (netRx: number | null, netTx: number | null) =>
+    ({
+      ...known,
+      netRx,
+      netTx,
+      cpuHistory: [],
+      memHistory: [],
+      netRxHistory: [],
+      netTxHistory: [],
+    }) as ContainerInfo;
+
+  test("an update adds its reading to both arrays the snapshot brought", () => {
+    const [app] = withHistory([known], [reading(400, 40)]);
+    expect(app?.netRxHistory).toEqual([200, 300, 400]);
+    expect(app?.netTxHistory).toEqual([20, 30, 40]);
+    expect(app?.cpuHistory).toEqual([4, 5, 5]);
+    expect(app?.netRx).toBe(400);
+    // The snapshot's own arrays are left as they were.
+    expect(known.netRxHistory).toEqual([200, 300]);
+  });
+
+  test("an update missing either rate adds to neither array", () => {
+    for (const [rx, tx] of [
+      [null, 40],
+      [400, null],
+      [null, null],
+    ] as const) {
+      const [app] = withHistory([known], [reading(rx, tx)]);
+      expect(app?.netRxHistory).toEqual([200, 300]);
+      expect(app?.netTxHistory).toEqual([20, 30]);
+      expect(app?.cpuHistory).toEqual([4, 5, 5]);
+    }
+  });
+
+  test("a container first seen in an update starts its history there", () => {
+    const [app] = withHistory([], [reading(400, 40)]);
+    expect(app?.netRxHistory).toEqual([400]);
+    expect(app?.netTxHistory).toEqual([40]);
+  });
+
+  test("the history is capped like CPU and memory", () => {
+    let list = [known];
+    for (let i = 0; i < CONTAINER_HISTORY + 5; i++) list = withHistory(list, [reading(i, i * 2)]);
+    const [app] = list;
+    expect(app?.netRxHistory).toHaveLength(CONTAINER_HISTORY);
+    expect(app?.netTxHistory).toHaveLength(CONTAINER_HISTORY);
+    expect(app?.cpuHistory).toHaveLength(CONTAINER_HISTORY);
+    expect(app?.netRxHistory.at(-1)).toBe(CONTAINER_HISTORY + 4);
+    expect(app?.netTxHistory[0]).toBe(10);
   });
 });

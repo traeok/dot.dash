@@ -60,6 +60,9 @@ export interface ContainerInfo {
   netTx: number | null;
   cpuHistory: number[];
   memHistory: number[];
+  /** Bytes per second, a reading at the same index in both. */
+  netRxHistory: number[];
+  netTxHistory: number[];
 }
 
 export interface MachineInfo {

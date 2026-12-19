@@ -28,8 +28,8 @@ const CONTAINER_HISTORY = 150;
 interface Machine {
   state: MachineState;
   source: MachineSource;
-  /** Recent CPU and memory per container id, for the sparklines. */
-  usage: Map<string, { cpu: number[]; mem: number[] }>;
+  /** Recent CPU, memory and network per container id, for the sparklines and the detail view. */
+  usage: Map<string, { cpu: number[]; mem: number[]; netRx: number[]; netTx: number[] }>;
 }
 
 export interface Viewer {
@@ -181,11 +181,16 @@ export class Hub {
       alive.add(container.id);
       let usage = machine.usage.get(container.id);
       if (!usage) {
-        usage = { cpu: [], mem: [] };
+        usage = { cpu: [], mem: [], netRx: [], netTx: [] };
         machine.usage.set(container.id, usage);
       }
       if (container.cpu !== null) pushCapped(usage.cpu, round(container.cpu), CONTAINER_HISTORY);
       if (container.mem !== null) pushCapped(usage.mem, container.mem, CONTAINER_HISTORY);
+      // Both or neither, so a reading sits at the same index in the two.
+      if (container.netRx !== null && container.netTx !== null) {
+        pushCapped(usage.netRx, Math.round(container.netRx), CONTAINER_HISTORY);
+        pushCapped(usage.netTx, Math.round(container.netTx), CONTAINER_HISTORY);
+      }
     }
     for (const known of machine.usage.keys()) if (!alive.has(known)) machine.usage.delete(known);
     state.docker = event.docker;
@@ -198,7 +203,13 @@ export class Hub {
   private withHistory(machine: Machine): ContainerInfo[] {
     return machine.state.containers.map((container) => {
       const usage = machine.usage.get(container.id);
-      return { ...container, cpuHistory: usage?.cpu ?? [], memHistory: usage?.mem ?? [] };
+      return {
+        ...container,
+        cpuHistory: usage?.cpu ?? [],
+        memHistory: usage?.mem ?? [],
+        netRxHistory: usage?.netRx ?? [],
+        netTxHistory: usage?.netTx ?? [],
+      };
     });
   }
 

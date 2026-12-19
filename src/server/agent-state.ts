@@ -53,6 +53,9 @@ const container = z.object({
   netTx: maybeNumber,
   cpuHistory: z.array(number),
   memHistory: z.array(number),
+  // Network history came later. A dot.dash from before then sends none, which reads as none yet.
+  netRxHistory: z.array(number).default(() => []),
+  netTxHistory: z.array(number).default(() => []),
 });
 
 const agentState = z.object({
