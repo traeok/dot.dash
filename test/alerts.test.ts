@@ -353,6 +353,7 @@ describe("containers", () => {
     alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([]);
     after(16_000);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([
       "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
@@ -387,6 +388,7 @@ describe("containers", () => {
     alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([]);
     after(2_000);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([
       "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
@@ -408,6 +410,7 @@ describe("containers", () => {
     first.alerts.containers("nas", UP, []);
     first.alerts.containers("nas", down, []);
     first.after(31_000);
+    first.alerts.containers("nas", down, []);
     expect(first.inbox.take()).toHaveLength(1);
 
     // Restarted during the outage: Docker has not answered this process yet.
@@ -422,6 +425,7 @@ describe("containers", () => {
     ]);
     second.alerts.containers("nas", down, []);
     second.after(31_000);
+    second.alerts.containers("nas", down, []);
     expect(second.inbox.take()).toHaveLength(1);
   });
 
@@ -436,9 +440,77 @@ describe("containers", () => {
     after(20_000);
     alerts.containers("nas", down, []);
     after(25_000);
+    alerts.containers("nas", down, []);
     expect(inbox.take()).toEqual([
       "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
+  });
+});
+
+describe("Docker not answering is judged by its readings", () => {
+  const DOWN = { available: false, error: "Cannot connect to the Docker socket" };
+  const DOCKER_DOWN = "down: Docker on nas is not answering. Cannot connect to the Docker socket";
+
+  /**
+   * Plays a timeline: Docker on nas answers, then reads `down` at each second in `downAt`
+   * and answers again at `upAt`, while the engine ticks every 5 seconds from `tickAt`.
+   * The clock only moves forward. Returns every notice, with the second it went out.
+   */
+  function play(downAt: number[], upAt: number | null, tickAt: number, end: number) {
+    const { alerts, inbox, clock } = setup();
+    const start = clock.t;
+    alerts.containers("nas", UP, []);
+    const events: { at: number; run: () => void }[] = [];
+    for (const at of downAt) events.push({ at, run: () => alerts.containers("nas", DOWN, []) });
+    if (upAt !== null) events.push({ at: upAt, run: () => alerts.containers("nas", UP, []) });
+    for (let at = tickAt; at <= end; at += 5) events.push({ at, run: () => alerts.tick() });
+    // A reading and a tick at the same moment: the reading first.
+    events.sort((a, b) => a.at - b.at);
+    const sent: string[] = [];
+    for (const event of events) {
+      clock.t = start + event.at * 1000;
+      event.run();
+      for (const notice of inbox.take()) sent.push(`${event.at}s ${notice}`);
+    }
+    return sent;
+  }
+
+  test("ticks alone never send it, however long after the last reading", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, []);
+    alerts.containers("nas", DOWN, []);
+    after(35_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", DOWN, []);
+    expect(inbox.take()).toEqual([DOCKER_DOWN]);
+    after(60_000);
+    alerts.containers("nas", DOWN, []);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("not answering at 0 and 16 seconds and answering at 32 is no alert, at any tick timing", () => {
+    // The timeline of issue #39, with the engine's ticks at every half second of the 5.
+    for (let tickAt = 0; tickAt < 5; tickAt += 0.5) {
+      expect(play([0, 16], 32, tickAt, 60)).toEqual([]);
+    }
+  });
+
+  test("read every 5 seconds, it goes out with the reading at 30 seconds, and once", () => {
+    const readings = Array.from({ length: 121 }, (_, i) => i * 5);
+    for (let tickAt = 0; tickAt < 5; tickAt += 0.5) {
+      expect(play(readings, 605, tickAt, 610)).toEqual([
+        `30s ${DOCKER_DOWN}`,
+        "605s up: Docker on nas is back. Answering again. Down for 10 minutes.",
+      ]);
+    }
+  });
+
+  test("a remote machine's status replayed every 2 seconds for 20 is no alert", () => {
+    // The hub hands on the agent's last known status at every poll of the remote machine.
+    const replayed = Array.from({ length: 11 }, (_, i) => i * 2);
+    for (let tickAt = 0; tickAt < 5; tickAt += 0.5) {
+      expect(play(replayed, 22, tickAt, 60)).toEqual([]);
+    }
   });
 });
 
@@ -828,7 +900,7 @@ describe("after a suspend, or the clock set forward", () => {
   });
 
   test("with no gap, the same readings send what they always did", () => {
-    const { alerts, inbox, after } = setup();
+    const { alerts, inbox, clock, after } = setup();
     alerts.machineStatus("nas", false, "Connection refused");
     alerts.containers("atlas", UP, []);
     alerts.containers("atlas", DOWN, []);
@@ -839,7 +911,10 @@ describe("after a suspend, or the clock set forward", () => {
     alerts.containers("nas", UP, [container("app")]);
     after(25_000);
     expect(inbox.take()).toEqual([]);
-    after(5_000);
+    // The reading at 30 seconds comes in before that tick, as a source reports every 5 seconds.
+    clock.t += 5_000;
+    alerts.containers("atlas", DOWN, []);
+    alerts.tick();
     expect(inbox.take()).toEqual([
       "down: Docker on atlas is not answering. Cannot connect to the Docker socket",
       "up: app on nas is back. Running again. Down for 1 second.",
