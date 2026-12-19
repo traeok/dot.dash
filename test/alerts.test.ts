@@ -39,11 +39,22 @@ function setup(yaml = `${NTFY}${MACHINES}`, statePath: string | null = null) {
   const inbox = new Inbox();
   const alerts = new Alerts(inbox, statePath, () => clock.t);
   alerts.configure(parseConfig(yaml, "/config", {}));
-  const after = (ms: number) => {
-    clock.t += ms;
-    alerts.tick();
-  };
+  const after = (ms: number) => pass(clock, alerts, ms);
   return { alerts, inbox, clock, after };
+}
+
+/**
+ * Moves the clock on by `ms` the way time passes for a running dot.dash, with a
+ * tick at least every 5 seconds. Moving it further with no tick is a suspend.
+ */
+function pass(clock: { t: number }, alerts: Alerts, ms: number): void {
+  let left = ms;
+  do {
+    const step = Math.min(5_000, left);
+    clock.t += step;
+    left -= step;
+    alerts.tick();
+  } while (left > 0);
 }
 
 function container(name: string, extra: Partial<ContainerInfo> = {}): ContainerInfo {
@@ -505,6 +516,188 @@ describe("open alerts", () => {
   });
 });
 
+describe("after a suspend, or the clock set forward", () => {
+  const HOUR = 3_600_000;
+  const DOWN = { available: false, error: "Cannot connect to the Docker socket" };
+  const NAS_DOWN = "down: nas is unreachable. No answer for over 1 minute: Connection refused";
+
+  test("a machine unreachable for less than the wait is not reported for the gap", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(20_000);
+    clock.t += 3 * HOUR;
+    alerts.tick();
+    expect(inbox.take()).toEqual([]);
+    // Still unreachable once awake: the wait counts from what is heard now.
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(600_000);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("nor when it is heard still unreachable before the first tick", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(20_000);
+    clock.t += 3 * HOUR;
+    alerts.machineStatus("nas", false, "Connection refused");
+    expect(inbox.take()).toEqual([]);
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+    after(600_000);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("Docker not answering for less than the wait is not reported on wake", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.containers("nas", UP, []);
+    alerts.containers("nas", DOWN, []);
+    after(20_000);
+    clock.t += 3 * HOUR;
+    alerts.tick();
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, []);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("a container is back only once it has run for the whole wait after the gap", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    expect(inbox.take()).toHaveLength(1);
+    alerts.containers("nas", UP, [container("app")]);
+    after(10_000);
+    clock.t += 3 * HOUR;
+    alerts.tick();
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, [container("app")]);
+    after(25_000);
+    alerts.containers("nas", UP, [container("app")]);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual(["up: app on nas is back. Running again. Down for 3 hours."]);
+  });
+
+  test("an alert open before the gap recovers once when its machine answers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+    dirs.push(dir);
+    const path = join(dir, "alerts-state.json");
+    const { alerts, inbox, clock, after } = setup(undefined, path);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(61_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+    clock.t += 3 * HOUR;
+    alerts.machineStatus("nas", true, null);
+    expect(inbox.take()).toEqual(["up: nas is back. Answering again. Down for 3 hours 1 minute."]);
+    after(600_000);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("an alert open before the gap stays open, and is not sent again while it lasts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+    dirs.push(dir);
+    const path = join(dir, "alerts-state.json");
+    const { alerts, inbox, clock, after } = setup(undefined, path);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(61_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+    clock.t += 3 * HOUR;
+    alerts.tick();
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")).open)).toEqual(["machine:nas"]);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(120_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", true, null);
+    expect(inbox.take()).toEqual(["up: nas is back. Answering again. Down for 3 hours 3 minutes."]);
+  });
+
+  test("with no gap, the same readings send what they always did", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    alerts.containers("atlas", UP, []);
+    alerts.containers("atlas", DOWN, []);
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    expect(inbox.take()).toEqual([
+      "down: app on nas is dead. Docker could not stop or remove it cleanly",
+    ]);
+    alerts.containers("nas", UP, [container("app")]);
+    after(25_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([
+      "down: Docker on atlas is not answering. Cannot connect to the Docker socket",
+      "up: app on nas is back. Running again. Down for 1 second.",
+    ]);
+    after(25_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+    after(3 * HOUR);
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", true, null);
+    alerts.containers("atlas", UP, []);
+    expect(inbox.take()).toEqual([
+      "up: nas is back. Answering again. Down for 3 hours 1 minute.",
+      "up: Docker on atlas is back. Answering again. Down for 3 hours 1 minute.",
+    ]);
+  });
+});
+
+describe("after the clock is set back", () => {
+  const HOUR = 3_600_000;
+  const NAS_DOWN = "down: nas is unreachable. No answer for over 1 minute: Connection refused";
+
+  test("a machine still unreachable is reported one wait after the step, not an hour later", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(10_000);
+    clock.t -= HOUR;
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+  });
+
+  test("a container running again is back one wait after the step, not an hour later", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.containers("nas", UP, [container("app", { state: "dead" })]);
+    expect(inbox.take()).toHaveLength(1);
+    alerts.containers("nas", UP, [container("app")]);
+    after(10_000);
+    clock.t -= HOUR;
+    alerts.containers("nas", UP, [container("app")]);
+    after(25_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    const taken = inbox.take();
+    expect(taken).toHaveLength(1);
+    expect(taken[0]).toStartWith("up: app on nas is back. Running again.");
+  });
+
+  test("a suspend soon after the step is still a gap", () => {
+    const { alerts, inbox, clock, after } = setup();
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(20_000);
+    clock.t -= HOUR;
+    alerts.machineStatus("nas", false, "Connection refused");
+    // Asleep for 20 minutes before the next tick: shorter than the step.
+    clock.t += 20 * 60_000;
+    alerts.tick();
+    expect(inbox.take()).toEqual([]);
+    alerts.machineStatus("nas", false, "Connection refused");
+    after(55_000);
+    expect(inbox.take()).toEqual([]);
+    after(5_000);
+    expect(inbox.take()).toEqual([NAS_DOWN]);
+  });
+});
+
 describe("Ntfy", () => {
   const settings = parseConfig(
     `alerts:\n  ntfy:\n    url: https://ntfy.example/\n    topic: dotdash\n    token: tk_secret\n  link: https://atlas.example\n`,
@@ -823,6 +1016,15 @@ describe("Ntfy", () => {
       });
     });
 
+    test('from 48 hours on it says whole days, as a recovery\'s "Down for" does', async () => {
+      expect((await deliveredAfter(48 * HOUR - MINUTE))?.message).toBe(late("47 hours 59 minutes"));
+      expect((await deliveredAfter(48 * HOUR))?.message).toBe(late("2 days"));
+      expect((await deliveredAfter(83 * HOUR))?.message).toBe(late("3 days"));
+      expect((await deliveredAfter(499_319 * HOUR + 59 * MINUTE))?.message).toBe(
+        late("20805 days"),
+      );
+    });
+
     test("one raised without a message is the line alone, with no empty line before it", async () => {
       const bare: Notice = { kind: "down", title: "Router is down", message: "" };
       expect((await deliveredAfter(12 * MINUTE, bare))?.message).toBe(
@@ -891,8 +1093,7 @@ describe("Ntfy", () => {
     async function outage(path: string, clock: { t: number }) {
       const first = watching(path, clock, [503, 503, 503]);
       first.alerts.machineStatus("nas", false, "Connection refused");
-      clock.t += MINUTE;
-      first.alerts.tick();
+      pass(clock, first.alerts, MINUTE);
       await first.ntfy.flush();
       clock.t += 5 * MINUTE;
       await first.ntfy.flush();
@@ -1125,8 +1326,7 @@ describe("undelivered notices", () => {
     const first = run(path, clock, () => 0);
     first.service("Router", false);
     first.alerts.machineStatus("nas", false, "Connection refused");
-    clock.t += 61_000;
-    first.alerts.tick();
+    pass(clock, first.alerts, 61_000);
     clock.t += 60_000;
     first.service("Router", true);
     await first.ntfy.flush();

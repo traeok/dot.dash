@@ -84,6 +84,8 @@ const SERVICE_RULE: Rule = { fireAfter: 0, clearAfter: 0 };
 /** Failed checks in a row before a service counts as down. */
 const SERVICE_FAILURES = 2;
 const TICK_MS = 5_000;
+/** Longer than this between ticks, the process was not running or the clock jumped. */
+const GAP_MS = 3 * TICK_MS;
 
 /** What a machine's `alerts` key comes to. */
 interface MachineAlerts {
@@ -175,6 +177,8 @@ export class Alerts implements AlertSink {
   private offlineAfter = 60_000;
   private timer: ReturnType<typeof setInterval> | undefined;
   private saveFailed = false;
+  /** When the last tick ran, or a gap before it was noticed. */
+  private ticked: number;
 
   /**
    * @param statePath where open alerts and undelivered notices are kept between runs;
@@ -185,6 +189,7 @@ export class Alerts implements AlertSink {
     private readonly statePath: string | null,
     private readonly now: () => number = Date.now,
   ) {
+    this.ticked = this.now();
     this.load();
     // A notice that went out must not be on file as waiting, or a restart would send it again.
     this.notifier.onSettled(() => this.save());
@@ -214,9 +219,25 @@ export class Alerts implements AlertSink {
 
   /** Sends whatever has now failed, or been fine, for long enough. */
   tick(): void {
-    if (!this.enabled) return;
     const now = this.now();
+    this.skipGap(now);
+    this.ticked = now;
+    if (!this.enabled) return;
     for (const key of this.tracked.keys()) this.evaluate(key, now);
+  }
+
+  /**
+   * After a suspend or a clock set forward, what was heard last says nothing about
+   * the time in between, so it is held until heard again, as when alerts were off.
+   * Open alerts stay open, for what is heard next to settle.
+   */
+  private skipGap(now: number): void {
+    // A clock set back must not turn this off until it catches up.
+    if (this.ticked > now) this.ticked = now;
+    if (now - this.ticked <= GAP_MS) return;
+    for (const key of this.tracked.keys()) this.hold(key);
+    // Noticed once: readings heard before the next tick count from here.
+    this.ticked = now;
   }
 
   machineStatus(id: string, online: boolean, error: string | null): void {
@@ -353,6 +374,7 @@ export class Alerts implements AlertSink {
 
   private observe(key: string, reading: Reading, rule: Rule): void {
     const now = this.now();
+    this.skipGap(now);
     const previous = this.tracked.get(key);
     const changed = !previous?.reading || previous.reading.failing !== reading.failing;
     this.tracked.set(key, {
@@ -377,6 +399,8 @@ export class Alerts implements AlertSink {
   private evaluate(key: string, now: number): void {
     const tracked = this.tracked.get(key);
     if (!tracked?.reading) return;
+    // After the clock is set back, a wait starts over rather than lasting until it catches up.
+    if (tracked.since > now) tracked.since = now;
     const { reading, rule, since } = tracked;
     const open = this.open.get(key);
     if (reading.failing && !open && now - since >= rule.fireAfter) {
@@ -641,10 +665,13 @@ function arriving(message: string, waited: number): string {
   const minutes = Math.floor(waited / 60_000);
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
+  // From two days on in whole days, as span() puts it.
   const ago =
     hours === 0
       ? unit(minutes, "minute")
-      : `${unit(hours, "hour")}${rest ? ` ${unit(rest, "minute")}` : ""}`;
+      : hours >= 48
+        ? unit(Math.round(hours / 24), "day")
+        : `${unit(hours, "hour")}${rest ? ` ${unit(rest, "minute")}` : ""}`;
   const line = `Happened ${ago} before this arrived.`;
   return message ? `${message}\n${line}` : line;
 }

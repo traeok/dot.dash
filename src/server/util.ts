@@ -83,7 +83,8 @@ export function every(ms: number, fn: () => Promise<void> | void, immediate = tr
       log("warn", "periodic task failed:", error);
     }
     if (stopped) return;
-    timer = setTimeout(run, Math.max(0, ms - (Date.now() - started)));
+    // Clamped, so a clock set back during the run cannot hold the next one up until it catches up.
+    timer = setTimeout(run, Math.min(ms, Math.max(0, ms - (Date.now() - started))));
   };
   timer = setTimeout(run, immediate ? 0 : ms);
   return () => {
