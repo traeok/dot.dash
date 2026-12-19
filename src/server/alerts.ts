@@ -146,6 +146,12 @@ export function containerReading(container: ContainerInfo, machine: string): Rea
         return failing("is unhealthy", "Its health check is failing");
       }
       return fine("is back", "Running again");
+    case "paused":
+      return fine("was paused", "Paused, not running");
+    case "created":
+      return fine("was recreated", "Created, not started yet");
+    case "removing":
+      return fine("is being removed", "Docker is removing it");
     default:
       return fine("is back", `Now ${container.state}`);
   }
@@ -173,6 +179,11 @@ export class Alerts implements AlertSink {
   private services = new Map<string, boolean>();
   /** Machines whose Docker has answered since this process started; never saved. */
   private answered = new Set<string>();
+  /**
+   * Per machine, the containers already stopped with an error in the first listing its Docker
+   * gave, kept quiet for as long as they stay stopped; never saved.
+   */
+  private stopped = new Map<string, Set<string>>();
   private enabled = false;
   private offlineAfter = 60_000;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -286,6 +297,7 @@ export class Alerts implements AlertSink {
       for (const key of this.keys(`container:${id}:`)) this.hold(key);
       return;
     }
+    const stopped = this.alreadyStopped(id, name, containers);
     this.answered.add(id);
     this.observe(
       `docker:${id}`,
@@ -301,6 +313,7 @@ export class Alerts implements AlertSink {
         continue;
       }
       seen.add(key);
+      if (stopped.has(key)) continue;
       this.observe(key, containerReading(container, name), CONTAINER_RULE);
     }
     // A container that failed and is now gone is no longer failing.
@@ -370,6 +383,30 @@ export class Alerts implements AlertSink {
     if (kind === "machine") return machine.remote && machine.offline;
     if (kind === "docker") return machine.containers;
     return machine.containers && !machine.mute.some((glob) => glob.test(name));
+  }
+
+  /**
+   * The containers of a machine to say nothing about: those that had already stopped with an
+   * error in the first listing from its Docker, with no alert open from before, for as long as
+   * they stay stopped. When they failed is not known. Seen in any other state, or gone from a
+   * listing, a container is like any other again.
+   */
+  private alreadyStopped(id: string, name: string, containers: ContainerInfo[]): Set<string> {
+    const first = !this.answered.has(id);
+    const before = this.stopped.get(id);
+    const stopped = new Set<string>();
+    for (const container of containers) {
+      if (container.state !== "exited") continue;
+      const key = `container:${id}:${container.name}`;
+      if (
+        before?.has(key) ||
+        (first && !this.open.has(key) && containerReading(container, name).failing)
+      ) {
+        stopped.add(key);
+      }
+    }
+    this.stopped.set(id, stopped);
+    return stopped;
   }
 
   private observe(key: string, reading: Reading, rule: Rule): void {
