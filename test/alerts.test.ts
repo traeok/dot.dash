@@ -225,6 +225,12 @@ describe("machines", () => {
 describe("containers", () => {
   test("an error exit, a dead container, an unhealthy one and a crash loop alert at once", () => {
     const { alerts, inbox } = setup();
+    // Seen running first: one already stopped when alerts start says nothing.
+    alerts.containers(
+      "nas",
+      UP,
+      ["a", "b", "c", "d", "e"].map((name) => container(name)),
+    );
     alerts.containers("nas", UP, [
       container("a", { state: "exited", exitCode: 1 }),
       container("b", { state: "dead" }),
@@ -295,6 +301,7 @@ describe("containers", () => {
 
   test("a failed container that is removed is reported gone", () => {
     const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app")]);
     alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
     alerts.containers("nas", UP, []);
@@ -306,6 +313,7 @@ describe("containers", () => {
 
   test("while its machine is unreachable a container is neither down nor back", () => {
     const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app")]);
     alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
     alerts.containers("nas", UP, [container("app")]);
@@ -317,6 +325,7 @@ describe("containers", () => {
   test("muted containers, by label or by the machine's list, never alert", () => {
     const yaml = `${NTFY}machines:\n  - id: nas\n    alerts:\n      mute: ["job-*"]\n`;
     const { alerts, inbox } = setup(yaml);
+    alerts.containers("nas", UP, [container("job-nightly"), container("noisy", { muted: true })]);
     alerts.containers("nas", UP, [
       container("job-nightly", { state: "exited", exitCode: 1 }),
       container("noisy", { state: "dead", muted: true }),
@@ -419,6 +428,7 @@ describe("containers", () => {
   test("while Docker is not answering a container is neither down nor back", () => {
     const { alerts, inbox, after } = setup();
     const down = { available: false, error: "Cannot connect to the Docker socket" };
+    alerts.containers("nas", UP, [container("app")]);
     alerts.containers("nas", UP, [container("app", { state: "exited", exitCode: 2 })]);
     inbox.take();
     alerts.containers("nas", UP, [container("app")]);
@@ -429,6 +439,162 @@ describe("containers", () => {
     expect(inbox.take()).toEqual([
       "down: Docker on nas is not answering. Cannot connect to the Docker socket",
     ]);
+  });
+});
+
+describe("a container already stopped when alerts start", () => {
+  const ERROR = { state: "exited", exitCode: 1 } as const;
+  const DOWN = { available: false, error: "Cannot connect to the Docker socket" };
+
+  test("one stopped with an error, or for memory, stays quiet while it stays stopped", () => {
+    const { alerts, inbox, after } = setup();
+    const crashed = container("crashed", ERROR);
+    const oom = container("oom", { state: "exited", exitCode: 137, oomKilled: true });
+    alerts.containers("nas", UP, [crashed, oom]);
+    expect(inbox.take()).toEqual([]);
+    for (let i = 0; i < 6; i++) {
+      after(600_000);
+      alerts.containers("nas", UP, [crashed, oom]);
+    }
+    // Docker going away and coming back does not make it news either.
+    alerts.containers("nas", DOWN, []);
+    after(10_000);
+    alerts.containers("nas", UP, [crashed, oom]);
+    after(60_000);
+    expect(inbox.take()).toEqual([]);
+  });
+
+  test("once seen in another state it alerts as any other when it fails again", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app", ERROR), container("job", ERROR)]);
+    after(60_000);
+    alerts.containers("nas", UP, [container("app"), container("job", { state: "restarting" })]);
+    expect(inbox.take()).toEqual([
+      "down: job on nas keeps restarting. It exits and Docker starts it again",
+    ]);
+    after(60_000);
+    // Running is not "back": nothing was said about it going down.
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, [container("app", ERROR), container("job", ERROR)]);
+    expect(inbox.take()).toEqual(["down: app on nas stopped with an error. Exited with code 1"]);
+  });
+
+  test("the same goes when alerts are first switched on after the start", () => {
+    const { alerts, inbox, after } = setup(MACHINES);
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.containers("nas", UP, [container("app")]);
+    after(60_000);
+    reload(`${NTFY}${MACHINES}`);
+    alerts.containers("nas", UP, [container("app", ERROR)]);
+    after(60_000);
+    alerts.containers("nas", UP, [container("app", ERROR)]);
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, [container("app")]);
+    alerts.containers("nas", UP, [container("app", ERROR)]);
+    expect(inbox.take()).toEqual(["down: app on nas stopped with an error. Exited with code 1"]);
+  });
+
+  test("dead, restarting and unhealthy ones alert at once: they are still going on", () => {
+    const { alerts, inbox } = setup();
+    alerts.containers("nas", UP, [
+      container("b", { state: "dead" }),
+      container("c", { health: "unhealthy" }),
+      container("d", { state: "restarting" }),
+    ]);
+    expect(inbox.take()).toEqual([
+      "down: b on nas is dead. Docker could not stop or remove it cleanly",
+      "down: c on nas is unhealthy. Its health check is failing",
+      "down: d on nas keeps restarting. It exits and Docker starts it again",
+    ]);
+  });
+
+  test("one that first shows up in a later listing already stopped with an error alerts", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [
+      container("web"),
+      container("backup", { state: "exited", exitCode: 0 }),
+    ]);
+    after(30_000);
+    alerts.containers("nas", UP, [
+      container("web"),
+      container("backup", ERROR),
+      container("job", { state: "exited", exitCode: 2 }),
+    ]);
+    expect(inbox.take()).toEqual([
+      "down: backup on nas stopped with an error. Exited with code 1",
+      "down: job on nas stopped with an error. Exited with code 2",
+    ]);
+  });
+
+  test("one that was quiet and is removed is new when one of its name fails later", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("job", ERROR)]);
+    alerts.containers("nas", UP, []);
+    after(60_000);
+    expect(inbox.take()).toEqual([]);
+    alerts.containers("nas", UP, [container("job", ERROR)]);
+    expect(inbox.take()).toEqual(["down: job on nas stopped with an error. Exited with code 1"]);
+  });
+
+  test("an alert open before a restart is not sent again and still recovers; others stay quiet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-alerts-"));
+    dirs.push(dir);
+    const path = join(dir, "alerts-state.json");
+    const first = setup(undefined, path);
+    first.alerts.containers("nas", UP, [container("app")]);
+    first.alerts.containers("nas", UP, [container("app", ERROR)]);
+    expect(first.inbox.take()).toEqual([
+      "down: app on nas stopped with an error. Exited with code 1",
+    ]);
+
+    // Restarted: "old" stopped while dot.dash was not running, and nothing was open for it.
+    const second = setup(undefined, path);
+    const listing = [container("app", ERROR), container("old", ERROR)];
+    second.alerts.containers("nas", UP, listing);
+    second.after(600_000);
+    second.alerts.containers("nas", UP, listing);
+    expect(second.inbox.take()).toEqual([]);
+    second.alerts.containers("nas", UP, [container("app"), container("old", ERROR)]);
+    second.after(31_000);
+    expect(second.inbox.take()).toEqual([
+      "up: app on nas is back. Running again. Down for 10 minutes.",
+    ]);
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")).open)).toEqual([]);
+  });
+
+  test("Docker answering again within one run is not a start", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app")]);
+    alerts.containers("nas", DOWN, []);
+    after(20_000);
+    alerts.containers("nas", UP, [container("app", ERROR)]);
+    expect(inbox.take()).toEqual(["down: app on nas stopped with an error. Exited with code 1"]);
+  });
+
+  test("alerts switched off and on again within one run is not a start", () => {
+    const { alerts, inbox, after } = setup();
+    const reload = (yaml: string) => alerts.configure(parseConfig(yaml, "/c", {}));
+    alerts.containers("nas", UP, [container("app")]);
+    reload(MACHINES);
+    after(60_000);
+    reload(`${NTFY}${MACHINES}`);
+    alerts.containers("nas", UP, [container("app", ERROR)]);
+    expect(inbox.take()).toEqual(["down: app on nas stopped with an error. Exited with code 1"]);
+  });
+
+  test("a muted one never alerts, wherever it was first seen", () => {
+    const yaml = `${NTFY}machines:\n  - id: nas\n    alerts:\n      mute: ["job-*"]\n`;
+    const { alerts, inbox, after } = setup(yaml);
+    alerts.containers("nas", UP, [container("job-a", ERROR), container("noisy", { muted: true })]);
+    after(30_000);
+    alerts.containers("nas", UP, [container("job-a"), container("noisy", { muted: true })]);
+    alerts.containers("nas", UP, [
+      container("job-a", ERROR),
+      container("job-b", ERROR),
+      container("noisy", { ...ERROR, muted: true }),
+    ]);
+    after(60_000);
+    expect(inbox.take()).toEqual([]);
   });
 });
 

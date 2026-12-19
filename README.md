@@ -285,6 +285,10 @@ Stopping a container is not an error: an exit code of 0, or of the signals
 Docker says the kernel killed it for memory. A container that crashes and is
 restarted over and over is one alert, since it is only back once it stays up.
 While a machine is not answering, nothing is said about its containers.
+A container that had already stopped with an error when dot.dash starts, or
+when alerts are first switched on, stays quiet until it has been seen in
+another state. The price is that a crash while dot.dash was not running goes
+unreported, unless its alert was open from before.
 
 Docker only counts as down on a machine where it has answered since dot.dash
 started, so a machine without Docker stays quiet. The price is that Docker
