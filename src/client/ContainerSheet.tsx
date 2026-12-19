@@ -1,12 +1,14 @@
+import clsx from "clsx";
 import { ArrowDown, ArrowUpRight, Pause, Play, RotateCw, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ContainerInfo, LogLine, MachineState } from "../shared/types";
+import { MirrorChart } from "./charts/MirrorChart";
 import { TimeChart } from "./charts/TimeChart";
 import { Avatar } from "./components/Avatar";
 import { Glyph } from "./components/Glyph";
-import { bytes, clock, duration, percent } from "./lib/format";
+import { bytes, clock, duration, percent, rate } from "./lib/format";
 import { useNow } from "./lib/hooks";
-import { niceByteCeiling } from "./lib/series";
+import { niceByteCeiling, summarize } from "./lib/series";
 import { containerLink, containerStatus, portUrl } from "./lib/status";
 import { act, closeContainer, useStore } from "./store";
 
@@ -90,18 +92,7 @@ function Details({ machine, container: c, canAct, portLinks, step, live, onClose
         ? `${duration(now - c.finishedAt)} ago`
         : null;
 
-  const facts: [string, React.ReactNode][] = [
-    ["Image", c.image],
-    ["Name", c.name],
-    ["ID", c.id.slice(0, 12)],
-  ];
-  if (c.project) facts.push(["Project", c.project]);
-  facts.push(["Created", new Date(c.createdAt).toLocaleString()]);
-  if (c.restarts > 0) facts.push(["Restarts", String(c.restarts)]);
-  if (c.memLimit) facts.push(["Memory limit", bytes(c.memLimit)]);
-  if (c.netRx !== null && c.netTx !== null) {
-    facts.push(["Network", `${bytes(c.netRx)}/s down · ${bytes(c.netTx)}/s up`]);
-  }
+  const facts = containerFacts(c, up && hasNetwork(c));
 
   return (
     <div className="flex h-full flex-col">
@@ -192,28 +183,7 @@ function Details({ machine, container: c, canAct, portLinks, step, live, onClose
         {c.self && <span className="meta self-center">This container runs the dashboard</span>}
       </div>
 
-      {up && (
-        <div className="grid grid-cols-2 gap-2 px-5 pt-4">
-          <Usage
-            title="CPU"
-            value={c.cpu === null ? "–" : percent(c.cpu)}
-            values={c.cpuHistory}
-            end={end}
-            step={step}
-            max={Math.max(10, Math.ceil((Math.max(...c.cpuHistory, 0) * 1.2) / 10) * 10)}
-            format={percent}
-          />
-          <Usage
-            title="Memory"
-            value={c.mem === null ? "–" : bytes(c.mem)}
-            values={c.memHistory}
-            end={end}
-            step={step}
-            max={niceByteCeiling(Math.max(...c.memHistory, 0) * 1.25, 16 * 1024 * 1024)}
-            format={bytes}
-          />
-        </div>
-      )}
+      {up && <UsageCards container={c} end={end} step={step} />}
 
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-5 pt-4 text-[13px] leading-5">
         {facts.map(([name, value]) => (
@@ -262,6 +232,67 @@ function Details({ machine, container: c, canAct, portLinks, step, live, onClose
   );
 }
 
+/** Whether there is any network traffic to draw: a history, or at least a reading now. */
+export function hasNetwork(c: ContainerInfo): boolean {
+  return c.netRxHistory.length > 0 || (c.netRx !== null && c.netTx !== null);
+}
+
+/** The facts under the charts. The network rates are left out when a card shows them. */
+export function containerFacts(c: ContainerInfo, networkCard: boolean): [string, string][] {
+  const facts: [string, string][] = [
+    ["Image", c.image],
+    ["Name", c.name],
+    ["ID", c.id.slice(0, 12)],
+  ];
+  if (c.project) facts.push(["Project", c.project]);
+  facts.push(["Created", new Date(c.createdAt).toLocaleString()]);
+  if (c.restarts > 0) facts.push(["Restarts", String(c.restarts)]);
+  if (c.memLimit) facts.push(["Memory limit", bytes(c.memLimit)]);
+  if (c.netRx !== null && c.netTx !== null && !networkCard) {
+    facts.push(["Network", networkRates(c.netRx, c.netTx)]);
+  }
+  return facts;
+}
+
+function networkRates(rx: number, tx: number): string {
+  return `${rate(rx)} down · ${rate(tx)} up`;
+}
+
+interface UsageCardsProps {
+  container: ContainerInfo;
+  /** Time of the latest reading. */
+  end: number;
+  /** Milliseconds between container readings. */
+  step: number;
+}
+
+/** Recent usage of a running container: CPU and memory, and network when it has any. */
+export function UsageCards({ container: c, end, step }: UsageCardsProps) {
+  return (
+    <div className="grid grid-cols-2 gap-2 px-5 pt-4">
+      <Usage
+        title="CPU"
+        value={c.cpu === null ? "–" : percent(c.cpu)}
+        values={c.cpuHistory}
+        end={end}
+        step={step}
+        max={Math.max(10, Math.ceil((Math.max(...c.cpuHistory, 0) * 1.2) / 10) * 10)}
+        format={percent}
+      />
+      <Usage
+        title="Memory"
+        value={c.mem === null ? "–" : bytes(c.mem)}
+        values={c.memHistory}
+        end={end}
+        step={step}
+        max={niceByteCeiling(Math.max(...c.memHistory, 0) * 1.25, 16 * 1024 * 1024)}
+        format={bytes}
+      />
+      {hasNetwork(c) && <NetworkUsage container={c} end={end} step={step} />}
+    </div>
+  );
+}
+
 interface UsageProps {
   title: string;
   value: string;
@@ -273,34 +304,82 @@ interface UsageProps {
 }
 
 function Usage({ title, value, values, end, step, max, format }: UsageProps) {
-  // Container readings arrive without timestamps; they are evenly spaced, so rebuild the axis.
+  const { t, from } = useAxis(values, end, step);
+  return (
+    <Card title={title} value={value}>
+      <TimeChart
+        t={t}
+        v={values}
+        from={from}
+        to={end}
+        max={max}
+        ticks={[max]}
+        format={format}
+        inset={12}
+        summary={`${title} over the last ${Math.round((149 * step) / 60_000)} minutes, now ${value}`}
+      />
+    </Card>
+  );
+}
+
+/** Download above the baseline and upload below, as on the machine's Network tile. */
+function NetworkUsage({ container: c, end, step }: UsageCardsProps) {
+  const { t, from } = useAxis(c.netRxHistory, end, step);
+  const down = c.netRx === null ? null : rate(c.netRx);
+  const up = c.netTx === null ? null : rate(c.netTx);
+  const peakDown = rate(summarize(c.netRxHistory, 0).max);
+  const peakUp = rate(summarize(c.netTxHistory, 0).max);
+  return (
+    <Card
+      title="Network"
+      value={c.netRx !== null && c.netTx !== null ? networkRates(c.netRx, c.netTx) : "–"}
+      wide
+    >
+      <MirrorChart
+        t={t}
+        above={c.netRxHistory}
+        below={c.netTxHistory}
+        labels={["down", "up"]}
+        from={from}
+        to={end}
+        inset={12}
+        summary={`Network over the last ${Math.round((149 * step) / 60_000)} minutes: down ${down ?? "unknown"} now, peak ${peakDown}; up ${up ?? "unknown"} now, peak ${peakUp}`}
+      />
+    </Card>
+  );
+}
+
+/** Container readings arrive without timestamps; they are evenly spaced, so rebuild the axis. */
+function useAxis(values: number[], end: number, step: number): { t: number[]; from: number } {
   const t = useMemo(
     () => values.map((_, index) => end - (values.length - 1 - index) * step),
     [values, end, step],
   );
-  const from = end - 149 * step;
+  return { t, from: end - 149 * step };
+}
+
+interface CardProps {
+  title: string;
+  value: string;
+  /** Spans both columns of the grid. */
+  wide?: boolean;
+  children: React.ReactNode;
+}
+
+function Card({ title, value, wide = false, children }: CardProps) {
   return (
     <div
-      className="flex h-28 flex-col overflow-hidden rounded-xl bg-raised"
+      className={clsx(
+        "flex h-28 flex-col overflow-hidden rounded-xl bg-raised",
+        wide && "col-span-2",
+      )}
       style={{ "--ring": "var(--raised)" } as React.CSSProperties}
     >
       <div className="flex items-baseline justify-between px-3 pt-2.5">
         <span className="text-[12px] leading-4 text-ink-3">{title}</span>
         <span className="num text-[14px] leading-5 font-medium">{value}</span>
       </div>
-      <div className="mt-1 flex min-h-0 flex-1 text-ink-2">
-        <TimeChart
-          t={t}
-          v={values}
-          from={from}
-          to={end}
-          max={max}
-          ticks={[max]}
-          format={format}
-          inset={12}
-          summary={`${title} over the last ${Math.round((149 * step) / 60_000)} minutes, now ${value}`}
-        />
-      </div>
+      <div className="mt-1 flex min-h-0 flex-1 text-ink-2">{children}</div>
     </div>
   );
 }

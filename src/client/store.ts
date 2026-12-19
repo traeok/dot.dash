@@ -7,6 +7,7 @@ import type {
   SeriesHistory,
   StreamEvent,
 } from "../shared/types";
+import { append, withHistory } from "./lib/history";
 import { resolveView } from "./lib/machines";
 
 export type Connection = "connecting" | "live" | "lost";
@@ -33,7 +34,6 @@ export interface Store {
   open: string | null;
 }
 
-const CONTAINER_HISTORY = 150;
 const listeners = new Set<() => void>();
 
 function saved(key: string): string | null {
@@ -75,12 +75,6 @@ function subscribe(listener: () => void): () => void {
 
 export function useStore<T>(select: (store: Store) => T): T {
   return useSyncExternalStore(subscribe, () => select(store));
-}
-
-function append(list: number[], value: number, cap: number): number[] {
-  const next = list.length >= cap ? list.slice(list.length - cap + 1) : list.slice();
-  next.push(value);
-  return next;
 }
 
 function patchMachine(
@@ -133,24 +127,8 @@ function apply(event: StreamEvent): void {
       break;
     case "ctr":
       patchMachine(event.id, (machine) => {
-        const previous = new Map(machine.containers.map((c) => [c.id, c]));
-        // Updates carry the latest reading only; the sparkline history is kept here.
-        const containers = event.containers.map((container): ContainerInfo => {
-          const before = previous.get(container.id);
-          const cpuHistory = before?.cpuHistory ?? [];
-          const memHistory = before?.memHistory ?? [];
-          return {
-            ...container,
-            cpuHistory:
-              container.cpu === null
-                ? cpuHistory
-                : append(cpuHistory, container.cpu, CONTAINER_HISTORY),
-            memHistory:
-              container.mem === null
-                ? memHistory
-                : append(memHistory, container.mem, CONTAINER_HISTORY),
-          };
-        });
+        // Updates carry the latest reading only; the history is kept here.
+        const containers = withHistory(machine.containers, event.containers);
         return { ...machine, docker: event.docker, containers };
       });
       break;

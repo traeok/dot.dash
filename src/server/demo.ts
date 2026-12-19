@@ -553,6 +553,8 @@ export class DemoSource implements MachineSource {
         netTx: net === null ? null : net * 0.4,
         cpuHistory: [],
         memHistory: [],
+        netRxHistory: [],
+        netTxHistory: [],
       };
     });
     this.emit({ type: "ctr", docker: { available: true, error: null }, containers });

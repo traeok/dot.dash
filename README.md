@@ -16,8 +16,8 @@ only people on your tailnet can reach it.
 - **Vitals** for CPU (with per-core load and temperature), memory, network and
   disks, read straight from the system every two seconds and kept for an hour,
   with a crosshair on every chart
-- **Containers** with state, health, CPU and memory, a sparkline each, and
-  one-click open, restart, stop and start; click one for details and live logs
+- **Containers** with state, health, CPU, memory and network, a sparkline each,
+  and one-click open, restart, stop and start; click one for details and live logs
 - **Services** checked over HTTP or TCP on their own schedule, each with its
   recent history drawn as Morse: a dot for every answer, a dash for every miss
 - **More machines** in the same dashboard, [side by side](docs/screenshot-machines.jpg)

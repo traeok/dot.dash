@@ -46,6 +46,8 @@ const CONTAINER: ContainerInfo = {
   netTx: 340,
   cpuHistory: [],
   memHistory: [],
+  netRxHistory: [],
+  netTxHistory: [],
 };
 
 const STOPPED: ContainerInfo = {
@@ -248,6 +250,16 @@ describe("an answer the hub cannot read", () => {
       (n) => answer(n, { containers: [{ ...CONTAINER, createdAt: null }] }),
       "containers[0].createdAt: expected number",
     ],
+    [
+      "has a container whose network history is not a list",
+      (n) => answer(n, { containers: [{ ...CONTAINER, netRxHistory: "1200" }] }),
+      "containers[0].netRxHistory: expected array",
+    ],
+    [
+      "has a container whose network history holds text",
+      (n) => answer(n, { containers: [{ ...CONTAINER, netTxHistory: [340, "340"] }] }),
+      "containers[0].netTxHistory[1]: expected number",
+    ],
   ];
 
   for (const [name, given, problem] of MALFORMED) {
@@ -360,6 +372,8 @@ describe("an answer from another version of dot.dash", () => {
         ports: [{ host: 8080, container: 80, proto: "tcp" }],
         cpuHistory: [12.5, 12.5],
         memHistory: [64_000_000, 64_000_000],
+        netRxHistory: [1200, 1200],
+        netTxHistory: [340, 340],
       },
     ]);
     const sent = events.find((event) => event.type === "ctr");
@@ -389,8 +403,44 @@ describe("an answer from another version of dot.dash", () => {
         muted: false,
         cpuHistory: [12.5, 12.5],
         memHistory: [64_000_000, 64_000_000],
+        netRxHistory: [1200, 1200],
+        netTxHistory: [340, 340],
       },
       { ...STOPPED, oomKilled: false, muted: false },
+    ]);
+  });
+
+  // Containers had no network history before the detail view drew one.
+  test("a state from before container network history is read, with none", async () => {
+    const strip = ({ netRxHistory: _, netTxHistory: __, ...rest }: ContainerInfo) => rest;
+    const { machine, statuses, events, warnings } = await watch(2, (n) =>
+      answer(n, { containers: [strip(CONTAINER), strip(STOPPED)] }),
+    );
+
+    expect(statuses).toEqual([[true, null]]);
+    expect(warnings).toEqual([]);
+    expect(machine.online).toBe(true);
+    // As read, before the hub adds its own history: both empty.
+    const sent = events.filter((event) => event.type === "ctr");
+    expect(sent).toHaveLength(2);
+    for (const event of sent) {
+      expect(event).toEqual({
+        type: "ctr",
+        id: "nas",
+        docker: GOOD.docker,
+        containers: [CONTAINER, STOPPED],
+      });
+    }
+    // The hub keeps the readings that came with it.
+    expect(machine.containers).toEqual([
+      {
+        ...CONTAINER,
+        cpuHistory: [12.5, 12.5],
+        memHistory: [64_000_000, 64_000_000],
+        netRxHistory: [1200, 1200],
+        netTxHistory: [340, 340],
+      },
+      STOPPED,
     ]);
   });
 
@@ -457,6 +507,8 @@ describe("a container link that would run script", () => {
       url: null,
       cpuHistory: expect.any(Array),
       memHistory: expect.any(Array),
+      netRxHistory: expect.any(Array),
+      netTxHistory: expect.any(Array),
     });
   });
 
@@ -538,6 +590,8 @@ describe("a good answer", () => {
           ...CONTAINER,
           cpuHistory: [12.5, 12.5, 12.5],
           memHistory: [64_000_000, 64_000_000, 64_000_000],
+          netRxHistory: [1200, 1200, 1200],
+          netTxHistory: [340, 340, 340],
         },
         STOPPED,
       ],

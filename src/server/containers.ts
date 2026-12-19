@@ -263,6 +263,8 @@ export class ContainerCollector {
       netTx: item?.usage?.netTx ?? null,
       cpuHistory: [],
       memHistory: [],
+      netRxHistory: [],
+      netTxHistory: [],
     };
   }
 
