@@ -146,6 +146,12 @@ export function containerReading(container: ContainerInfo, machine: string): Rea
         return failing("is unhealthy", "Its health check is failing");
       }
       return fine("is back", "Running again");
+    case "paused":
+      return fine("was paused", "Paused, not running");
+    case "created":
+      return fine("was recreated", "Created, not started yet");
+    case "removing":
+      return fine("is being removed", "Docker is removing it");
     default:
       return fine("is back", `Now ${container.state}`);
   }

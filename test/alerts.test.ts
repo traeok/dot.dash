@@ -598,6 +598,51 @@ describe("a container already stopped when alerts start", () => {
   });
 });
 
+describe("a container no longer failing but not running either", () => {
+  test("an unhealthy one that is paused was paused, not back", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app", { health: "unhealthy" })]);
+    expect(inbox.take()).toEqual(["down: app on nas is unhealthy. Its health check is failing"]);
+    after(10_000);
+    alerts.containers("nas", UP, [container("app", { state: "paused" })]);
+    after(29_000);
+    expect(inbox.take()).toEqual([]);
+    after(2_000);
+    expect(inbox.take()).toEqual([
+      "up: app on nas was paused. Paused, not running. Down for 10 seconds.",
+    ]);
+  });
+
+  test("a failed one that is created again, or being removed, says so", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [
+      container("app", { state: "dead" }),
+      container("old", { state: "restarting" }),
+    ]);
+    expect(inbox.take()).toHaveLength(2);
+    after(20_000);
+    alerts.containers("nas", UP, [
+      container("app", { state: "created" }),
+      container("old", { state: "removing" }),
+    ]);
+    after(31_000);
+    expect(inbox.take()).toEqual([
+      "up: app on nas was recreated. Created, not started yet. Down for 20 seconds.",
+      "up: old on nas is being removed. Docker is removing it. Down for 20 seconds.",
+    ]);
+  });
+
+  test("one that was never failing says nothing when it is paused", () => {
+    const { alerts, inbox, after } = setup();
+    alerts.containers("nas", UP, [container("app")]);
+    after(10_000);
+    alerts.containers("nas", UP, [container("app", { state: "paused" })]);
+    after(3_600_000);
+    alerts.containers("nas", UP, [container("app", { state: "paused" })]);
+    expect(inbox.take()).toEqual([]);
+  });
+});
+
 describe("services", () => {
   const base = initialService(
     parseConfig(`services:\n  - name: Router\n    url: https://router.example\n`, "/c", {})
