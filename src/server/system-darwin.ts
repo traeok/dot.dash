@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { arch, cpus, hostname, loadavg, release, totalmem } from "node:os";
-import type { FsUsage, MachineInfo, SystemSample } from "../shared/types";
+import type { FsUsage, GpuReading, MachineInfo, SystemSample } from "../shared/types";
 import {
   type CpuTimes,
   cpuPercent,
@@ -180,13 +180,52 @@ function findMacmon(): string | null {
 }
 
 /**
+ * The GPU in one line of `macmon pipe`, or null when the line has none. macmon 0.8.0 and
+ * later print `gpu_active_ratio`, the share of the interval the GPU was busy (0 to 1).
+ * Earlier releases printed only `gpu_usage: [MHz, ratio]`, a ratio scaled by frequency,
+ * which later ones keep as an alias; it is the fallback, and reads lower at low clocks.
+ */
+export function parseMacmonGpu(line: string): GpuReading | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!json || typeof json !== "object") return null;
+  const data = json as {
+    gpu_active_ratio?: unknown;
+    gpu_usage?: unknown;
+    temp?: { gpu_temp_avg?: unknown } | null;
+  };
+  const legacy = Array.isArray(data.gpu_usage) ? data.gpu_usage[1] : undefined;
+  const ratio =
+    typeof data.gpu_active_ratio === "number"
+      ? data.gpu_active_ratio
+      : typeof legacy === "number"
+        ? legacy
+        : null;
+  if (ratio === null || !Number.isFinite(ratio)) return null;
+  const temp = data.temp?.gpu_temp_avg;
+  return {
+    name: null,
+    usage: Math.min(100, Math.max(0, Math.round(ratio * 1000) / 10)),
+    memUsed: null,
+    memTotal: null,
+    temp: typeof temp === "number" && temp > 0 ? Math.round(temp * 10) / 10 : null,
+  };
+}
+
+/**
  * CPU temperature from macmon, when it is installed. macOS has no public way to
- * read it on Apple Silicon, so without macmon there is none to show. One child
+ * read it on Apple Silicon, so without macmon there is none to show; the same goes
+ * for how busy the GPU is, which comes from the same output. One child
  * process is kept running, and started again at most once a minute if it dies.
  */
 export class MacmonTemp {
   private child: ReturnType<typeof Bun.spawn> | null = null;
   private latest: { value: number; at: number } | null = null;
+  private gpu: { reading: GpuReading; at: number } | null = null;
   private startedAt = 0;
   private stopped = false;
 
@@ -196,6 +235,11 @@ export class MacmonTemp {
     if (!this.child && !this.stopped && now - this.startedAt >= 60_000) this.start(now);
     // A reading that has gone stale is worse than none.
     return this.latest && now - this.latest.at < 10_000 ? this.latest.value : null;
+  }
+
+  /** The GPU from the same macmon, as fresh as the temperature has to be; none without it. */
+  gpus(now = Date.now()): GpuReading[] {
+    return this.gpu && now - this.gpu.at < 10_000 ? [this.gpu.reading] : [];
   }
 
   stop(): void {
@@ -235,6 +279,8 @@ export class MacmonTemp {
         for (const line of lines) {
           const value = Number(/"cpu_temp_avg"\s*:\s*([\d.]+)/.exec(line)?.[1]);
           if (value > 0) this.latest = { value: Math.round(value * 10) / 10, at: Date.now() };
+          const gpu = parseMacmonGpu(line);
+          this.gpu = gpu ? { reading: gpu, at: Date.now() } : null;
         }
       }
     } catch {
@@ -359,6 +405,7 @@ export class DarwinSystemReader implements VitalsReader {
       diskRead: readDisks ? rate(disk.read, prevDisk?.read, diskSeconds) : 0,
       diskWrite: readDisks ? rate(disk.write, prevDisk?.write, diskSeconds) : 0,
       temp: this.temp.read(now),
+      gpus: this.temp.gpus(now),
     };
   }
 

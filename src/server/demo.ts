@@ -3,6 +3,7 @@ import type {
   ContainerInfo,
   ContainerState,
   FsUsage,
+  GpuReading,
   Health,
   LogLine,
   MachineInfo,
@@ -65,6 +66,16 @@ interface DemoContainerSpec {
   net?: number;
 }
 
+interface DemoGpuSpec {
+  name: string;
+  memTotal: number;
+  /** Percent busy between jobs. */
+  usageMean: number;
+  /** Share of the memory in use between jobs. */
+  memMean: number;
+  temp: number;
+}
+
 interface DemoMachineSpec {
   id: string;
   seed: number;
@@ -76,6 +87,7 @@ interface DemoMachineSpec {
   memMean: number;
   netMean: number;
   temp: number;
+  gpu?: DemoGpuSpec;
   fs: FsUsage[];
   containers: DemoContainerSpec[];
 }
@@ -102,6 +114,13 @@ export const DEMO_MACHINES: DemoMachineSpec[] = [
     memMean: 0.41,
     netMean: 2.4 * MB,
     temp: 52,
+    gpu: {
+      name: "NVIDIA GeForce RTX 3060",
+      memTotal: 12 * GB,
+      usageMean: 6,
+      memMean: 0.18,
+      temp: 41,
+    },
     fs: [
       {
         mount: "/",
@@ -396,6 +415,47 @@ export const DEMO_MACHINES: DemoMachineSpec[] = [
   },
 ];
 
+/** A GPU that idles along, with now and then a job (a transcode, a model) working it hard. */
+class DemoGpu {
+  private readonly rand: () => number;
+  private readonly usage: Wander;
+  private readonly mem: Wander;
+  private readonly temp: Wander;
+  private job = 0;
+  private jobHeight = 0;
+  private lift = 0;
+
+  constructor(
+    private readonly spec: DemoGpuSpec,
+    seed: number,
+  ) {
+    // A generator of its own, so the rest of the machine moves as it did before it had a GPU.
+    this.rand = mulberry32(seed);
+    this.usage = new Wander(this.rand, spec.usageMean, 2.4, 0.06);
+    this.mem = new Wander(this.rand, spec.memMean, 0.006, 0.03);
+    this.temp = new Wander(this.rand, spec.temp, 0.4, 0.1);
+  }
+
+  next(): GpuReading {
+    if (this.job > 0) this.job--;
+    else if (this.rand() < 0.008) {
+      this.job = 15 + Math.floor(this.rand() * 45);
+      this.jobHeight = 45 + this.rand() * 50;
+    }
+    this.lift += ((this.job > 0 ? this.jobHeight : 0) - this.lift) * 0.35;
+    const { memTotal } = this.spec;
+    const memShare = clamp(this.mem.next() + (this.lift / 100) * 0.45, 0.05, 0.97);
+    // Whole numbers, and memory in whole MiB, as nvidia-smi gives them.
+    return {
+      name: this.spec.name,
+      usage: Math.round(clamp(this.usage.next() + this.lift, 0, 100)),
+      memUsed: Math.round((memShare * memTotal) / MB) * MB,
+      memTotal,
+      temp: Math.round(this.temp.next() + this.lift * 0.3),
+    };
+  }
+}
+
 interface DemoContainer {
   spec: DemoContainerSpec;
   id: string;
@@ -416,6 +476,7 @@ export class DemoSource implements MachineSource {
   private readonly mem: Wander;
   private readonly net: Wander;
   private readonly temp: Wander;
+  private readonly gpu: DemoGpu | null;
   private readonly containers: DemoContainer[];
   private readonly bootTime: number;
   private coreBias: number[];
@@ -437,6 +498,7 @@ export class DemoSource implements MachineSource {
     this.mem = new Wander(this.rand, spec.memMean, 0.004, 0.02);
     this.net = new Wander(this.rand, spec.netMean, spec.netMean * 0.09, 0.04);
     this.temp = new Wander(this.rand, spec.temp, 0.5, 0.1);
+    this.gpu = spec.gpu ? new DemoGpu(spec.gpu, spec.seed + 1000) : null;
     this.coreBias = Array.from({ length: spec.info.cores }, () => 0.4 + this.rand() * 1.2);
     this.containers = spec.containers.map((c, index) => ({
       spec: c,
@@ -516,6 +578,7 @@ export class DemoSource implements MachineSource {
         diskRead: Math.max(0, (this.rand() - 0.6) * 18 * MB) + (lift / 30) * 40 * MB,
         diskWrite: Math.max(0, (this.rand() - 0.4) * 6 * MB),
         temp: round(this.temp.next() + lift * 0.25, 1),
+        gpus: this.gpu ? [this.gpu.next()] : [],
       },
       fs: spec.fs,
     });

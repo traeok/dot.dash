@@ -7,6 +7,7 @@ import type { AgentState } from "../src/server/sources";
 import type {
   ContainerInfo,
   DashState,
+  GpuReading,
   MachineState,
   StreamEvent,
   SystemSample,
@@ -88,6 +89,7 @@ const SAMPLE: SystemSample = {
   diskRead: 4096,
   diskWrite: 8192,
   temp: 41.5,
+  gpus: [],
 };
 
 const GOOD: AgentState = {
@@ -105,6 +107,14 @@ const GOOD: AgentState = {
   fs: [{ mount: "/", device: "/dev/sda1", type: "ext4", total: 1000, used: 400, avail: 600 }],
   docker: { available: true, error: null },
   containers: [CONTAINER, STOPPED],
+};
+
+const GPU: GpuReading = {
+  name: "NVIDIA GeForce RTX 3060",
+  usage: 37,
+  memUsed: 2_147_483_648,
+  memTotal: 12_884_901_888,
+  temp: 48,
 };
 
 /** A good answer with some of it replaced. The sample is new at every poll, as on a live machine. */
@@ -162,7 +172,7 @@ afterEach(() => {
  * A source asks again only after it is done with the last answer, so the arrival of
  * request `polls + 1` is the moment to stop and look: no sleeping, no guessing.
  */
-async function watch(polls: number, given: Script): Promise<Watched> {
+async function watch(polls: number, given: Script, using = config): Promise<Watched> {
   const warnings: string[] = [];
   const warn = spyOn(console, "warn").mockImplementation(
     (line) => void warnings.push(String(line).replace(/^\S+ warn\s+/, "")),
@@ -174,7 +184,7 @@ async function watch(polls: number, given: Script): Promise<Watched> {
     service: () => {},
   };
   const events: StreamEvent[] = [];
-  const hub = new Hub(config, env, sink);
+  const hub = new Hub(using, env, sink);
   hub.subscribe((event) => events.push(structuredClone(event)));
   cleanup = () => {
     hub.stop();
@@ -259,6 +269,16 @@ describe("an answer the hub cannot read", () => {
       "has a container whose network history holds text",
       (n) => answer(n, { containers: [{ ...CONTAINER, netTxHistory: [340, "340"] }] }),
       "containers[0].netTxHistory[1]: expected number",
+    ],
+    [
+      "has a sample whose GPUs are not a list",
+      (n) => answer(n, { sample: { ...SAMPLE, t: n, gpus: "none" } }),
+      "sample.gpus: expected array",
+    ],
+    [
+      "has a GPU whose usage is text",
+      (n) => answer(n, { sample: { ...SAMPLE, t: n, gpus: [{ ...GPU, usage: "37" }] } }),
+      "sample.gpus[0].usage: expected number",
     ],
   ];
 
@@ -444,6 +464,21 @@ describe("an answer from another version of dot.dash", () => {
     ]);
   });
 
+  // Samples had no GPUs before the GPU tile.
+  test("a sample from before GPUs were read is read, with none", async () => {
+    const { gpus: _, ...older } = SAMPLE;
+    const { machine, statuses, events, warnings } = await watch(2, (n) =>
+      answer(n, { sample: { ...older, t: n } }),
+    );
+
+    expect(statuses).toEqual([[true, null]]);
+    expect(warnings).toEqual([]);
+    expect(machine.sample).toEqual({ ...SAMPLE, t: expect.any(Number) });
+    const sent = events.filter((event) => event.type === "sys");
+    expect(sent.map((event) => event.sample.gpus)).toEqual([[], []]);
+    expect(machine.history.gpu).toEqual([0, 0]);
+  });
+
   test("a machine that has only just started is read", async () => {
     const { machine, statuses } = await watch(2, () =>
       Response.json({
@@ -562,6 +597,37 @@ describe("a container link that would run script", () => {
     );
     expect(machine.containers.map((c) => c.url)).toEqual(urls);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe("the GPU history", () => {
+  // Four samples' worth: 60 ms of history at one sample every 15 ms.
+  const short = { ...config, sample: { interval: 15, history: 60 } };
+  const IDLE: GpuReading = { name: null, usage: 30, memUsed: null, memTotal: null, temp: null };
+  const GPUS: GpuReading[][] = [
+    [],
+    [{ ...GPU, usage: 12.34 }],
+    [IDLE, { ...GPU, usage: 71.25 }],
+    [{ ...GPU, usage: 5 }, IDLE],
+    [],
+    [{ ...GPU, usage: 100 }],
+  ];
+
+  test("holds the busiest GPU of each sample, 0 without one, and is capped like the rest", async () => {
+    const { machine, events } = await watch(
+      6,
+      (n) => answer(n, { sample: { ...SAMPLE, t: n, gpus: GPUS[n - 1] } }),
+      short,
+    );
+
+    // Every sample went out to browsers with its GPUs as sent.
+    const sent = events.filter((event) => event.type === "sys");
+    expect(sent.map((event) => event.sample.gpus)).toEqual(GPUS);
+    // The first two fell off; one value per sample, rounded like CPU.
+    expect(machine.history.t).toHaveLength(4);
+    expect(machine.history.gpu).toEqual([71.3, 30, 0, 100]);
+    expect(machine.history.cpu).toHaveLength(4);
+    expect(machine.sample?.gpus).toEqual(GPUS[5] as GpuReading[]);
   });
 });
 

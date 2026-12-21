@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   cpuPercent,
+  LinuxSystemReader,
+  NvidiaSmi,
   parseDiskstats,
   parseMeminfo,
   parseMounts,
   parseNetDev,
+  parseNvidiaSmi,
   parseStat,
 } from "../src/server/system";
+import type { GpuReading } from "../src/shared/types";
 
 describe("parseStat", () => {
   const text = [
@@ -101,5 +108,190 @@ describe("parseMounts", () => {
       "/dev/sda2 /etc/hostname ext4 rw 0 0",
     ].join("\n");
     expect(parseMounts(inContainer, "/host").map((m) => m.mount)).toEqual(["/", "/mnt/media"]);
+  });
+});
+
+// No GPU of any kind was at hand when these were written, so none of the GPU fixtures below
+// is captured output. Each one follows a published format, cited beside it, with made-up values.
+
+// nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu
+// --format=csv,noheader,nounits. The flags are in NVIDIA's manual,
+// https://docs.nvidia.com/deploy/nvidia-smi/index.html ("noheader", "nounits", "-l SEC"); the
+// field names and the ", " between values in https://nvidia.custhelp.com/app/answers/detail/a_id/3751;
+// MiB for memory and "[N/A]" for a value that cannot be read in output written by nvidia-smi in
+// NVIDIA's cloudai, https://github.com/NVIDIA/cloudai/blob/57f9d6d20e444b7c8ff9e66013a94291d2d1ed8a/doc/guides/telemetry.mdx
+// and https://github.com/NVIDIA/cloudai/blob/57f9d6d20e444b7c8ff9e66013a94291d2d1ed8a/tests/ref_data/telemetry/node-node01.csv;
+// "[Not Supported]" in a comment quoting nvidia-smi's CSV in NVIDIA's gpu-operator,
+// https://github.com/NVIDIA/gpu-operator/blob/182539e2d6d6e4b1aec09d83054315f19cf1a84a/internal/certification/k8s/exec.go#L76.
+// No source shows a whole line of this exact query, nor what "nounits" leaves of "[N/A]".
+const SMI_LINES = [
+  "0, NVIDIA GeForce RTX 3060, 37, 2048, 12288, 48",
+  "1, Tesla T4, 0, [N/A], [N/A], [Not Supported]",
+];
+
+const RTX: GpuReading = {
+  name: "NVIDIA GeForce RTX 3060",
+  usage: 37,
+  memUsed: 2048 * 1024 * 1024,
+  memTotal: 12288 * 1024 * 1024,
+  temp: 48,
+};
+const T4: GpuReading = { name: "Tesla T4", usage: 0, memUsed: null, memTotal: null, temp: null };
+
+describe("parseNvidiaSmi", () => {
+  test("reads one GPU per line, memory from MiB to bytes", () => {
+    expect(SMI_LINES.map(parseNvidiaSmi)).toEqual([
+      { index: 0, reading: RTX },
+      { index: 1, reading: T4 },
+    ]);
+  });
+
+  test("a line without a usage, or that is no reading at all, is skipped", () => {
+    expect(parseNvidiaSmi("2, Tesla T4, [N/A], 0, 15360, 30")).toBeNull();
+    expect(
+      parseNvidiaSmi(
+        "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+      ),
+    ).toBeNull();
+    expect(parseNvidiaSmi("")).toBeNull();
+  });
+
+  test("a name with a comma in it is kept whole", () => {
+    expect(parseNvidiaSmi("3, Some GPU, Rev. B, 5, 1, 2, 30")?.reading.name).toBe(
+      "Some GPU, Rev. B",
+    );
+  });
+});
+
+describe("NvidiaSmi", () => {
+  test("reads nothing, and starts nothing, without nvidia-smi", () => {
+    expect(new NvidiaSmi(() => null).read()).toEqual([]);
+    const missing = new NvidiaSmi(() => "/nonexistent/nvidia-smi");
+    expect(missing.read()).toEqual([]);
+    missing.stop();
+  });
+
+  test("keeps the latest reading of each GPU from a running nvidia-smi, and forgets it once stale", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-nvidia-smi-"));
+    const fake = join(dir, "nvidia-smi");
+    const args = join(dir, "args");
+    writeFileSync(
+      fake,
+      `#!/bin/sh\necho "$@" > '${args}'\nprintf '%s\\n' 'garbage' '${SMI_LINES.join("' '")}'\nexec sleep 30\n`,
+    );
+    chmodSync(fake, 0o755);
+    const smi = new NvidiaSmi(() => fake);
+    try {
+      smi.read();
+      for (let i = 0; i < 100 && smi.read().length < 2; i++) await Bun.sleep(20);
+      expect(smi.read()).toEqual([RTX, T4]);
+      expect(readFileSync(args, "utf8").trim()).toBe(
+        "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits -l 2",
+      );
+      expect(smi.read(Date.now() + 20_000)).toEqual([]);
+    } finally {
+      smi.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// The amdgpu files under /sys/class/drm/card<N>/device (the path as in
+// https://docs.kernel.org/gpu/amdgpu/process-isolation.html):
+// - gpu_busy_percent, a whole percentage: https://docs.kernel.org/gpu/amdgpu/thermal.html#busy-percent,
+//   printed with "%d\n" in drivers/gpu/drm/amd/pm/amdgpu_pm.c;
+// - mem_info_vram_used and mem_info_vram_total, bytes:
+//   https://docs.kernel.org/gpu/amdgpu/driver-misc.html#mem-info-vram-used, printed with "%llu\n"
+//   in drivers/gpu/drm/amd/amdgpu/amdgpu_vram_mgr.c;
+// - hwmon/hwmon<M>/temp1_input, millidegrees Celsius: https://docs.kernel.org/gpu/amdgpu/thermal.html#hwmon-interfaces;
+// - vendor, the PCI vendor id: https://docs.kernel.org/PCI/sysfs-pci.html, printed with "0x%04x\n"
+//   in drivers/pci/pci-sysfs.c.
+// Connectors are named card<N>-<connector> (drivers/gpu/drm/drm_sysfs.c, "card%d-%s").
+describe("GPUs under /sys/class/drm", () => {
+  function tree(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), "dotdash-drm-"));
+    for (const [path, text] of Object.entries(files)) {
+      const full = join(root, "sys/class/drm", path);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, text);
+    }
+    return root;
+  }
+
+  const nvidiaSmi = (readings: GpuReading[]) => ({ read: () => readings, stop() {} });
+
+  test("reads every card that says how busy it is, and nothing else", async () => {
+    const root = tree({
+      version: "drm 1.1.0 20060810\n",
+      // An AMD card with every file.
+      "card0/device/vendor": "0x1002\n",
+      "card0/device/gpu_busy_percent": "37\n",
+      "card0/device/mem_info_vram_used": "2147483648\n",
+      "card0/device/mem_info_vram_total": "17163091968\n",
+      "card0/device/hwmon/hwmon3/temp1_input": "52000\n",
+      // A card with the usage only.
+      "card1/device/gpu_busy_percent": "4\n",
+      // A card without it, as Intel's are: not read.
+      "card2/device/vendor": "0x8086\n",
+      "card2/device/hwmon/hwmon5/temp1_input": "45000\n",
+      // A connector is not a card, even were a file of that name to be found under it.
+      "card0-DP-1/device/gpu_busy_percent": "99\n",
+      "renderD128/device/gpu_busy_percent": "99\n",
+    });
+    const reader = new LinuxSystemReader(root, undefined, nvidiaSmi([]));
+    try {
+      const amd: GpuReading = {
+        name: "AMD",
+        usage: 37,
+        memUsed: 2147483648,
+        memTotal: 17163091968,
+        temp: 52,
+      };
+      const bare: GpuReading = { name: null, usage: 4, memUsed: null, memTotal: null, temp: null };
+      expect(await reader.gpus()).toEqual([amd, bare]);
+
+      // Each sample reads the files again; the cards are looked for only once.
+      writeFileSync(join(root, "sys/class/drm/card0/device/gpu_busy_percent"), "81\n");
+      writeFileSync(join(root, "sys/class/drm/card2/device/gpu_busy_percent"), "50\n");
+      expect(await reader.gpus()).toEqual([{ ...amd, usage: 81 }, bare]);
+    } finally {
+      reader.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a machine without any is read as none", async () => {
+    const root = tree({ version: "drm 1.1.0 20060810\n", "card0/device/vendor": "0x8086\n" });
+    const reader = new LinuxSystemReader(root, undefined, nvidiaSmi([]));
+    try {
+      expect(await reader.gpus()).toEqual([]);
+    } finally {
+      reader.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an NVIDIA card that nvidia-smi reports too is listed once, as nvidia-smi has it", async () => {
+    const root = tree({
+      "card0/device/vendor": "0x10de\n",
+      "card0/device/gpu_busy_percent": "35\n",
+      "card1/device/vendor": "0x1002\n",
+      "card1/device/gpu_busy_percent": "3\n",
+    });
+    const amd: GpuReading = { name: "AMD", usage: 3, memUsed: null, memTotal: null, temp: null };
+    const seen: GpuReading = { ...amd, name: "NVIDIA", usage: 35 };
+    try {
+      expect(await new LinuxSystemReader(root, undefined, nvidiaSmi([RTX])).gpus()).toEqual([
+        amd,
+        RTX,
+      ]);
+      // When nvidia-smi has nothing to say, the card is still shown.
+      expect(await new LinuxSystemReader(root, undefined, nvidiaSmi([])).gpus()).toEqual([
+        seen,
+        amd,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

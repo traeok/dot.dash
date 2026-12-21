@@ -9,7 +9,7 @@ import {
   shortImage,
   splitBytes,
 } from "../src/client/lib/format";
-import { CONTAINER_HISTORY, withHistory } from "../src/client/lib/history";
+import { CONTAINER_HISTORY, withHistory, withSample } from "../src/client/lib/history";
 import {
   ALL_MACHINES,
   fullestDisk,
@@ -25,7 +25,14 @@ import {
   percentCeiling,
   summarize,
 } from "../src/client/lib/series";
-import type { ContainerInfo, FsUsage, MachineState } from "../src/shared/types";
+import type {
+  ContainerInfo,
+  FsUsage,
+  GpuReading,
+  MachineState,
+  SeriesHistory,
+  SystemSample,
+} from "../src/shared/types";
 
 describe("format", () => {
   test("bytes pick a unit that keeps the number short", () => {
@@ -213,5 +220,66 @@ describe("container history in the browser", () => {
     expect(app?.cpuHistory).toHaveLength(CONTAINER_HISTORY);
     expect(app?.netRxHistory.at(-1)).toBe(CONTAINER_HISTORY + 4);
     expect(app?.netTxHistory[0]).toBe(10);
+  });
+});
+
+describe("machine history in the browser", () => {
+  const history: SeriesHistory = {
+    t: [1000, 3000],
+    cpu: [10, 12],
+    mem: [40, 41],
+    netRx: [100, 200],
+    netTx: [10, 20],
+    diskRead: [0, 4096],
+    diskWrite: [0, 8192],
+    gpu: [0, 35],
+  };
+  const gpu = (usage: number): GpuReading => ({
+    name: null,
+    usage,
+    memUsed: null,
+    memTotal: null,
+    temp: null,
+  });
+  const sample = (t: number, gpus: GpuReading[]): SystemSample => ({
+    t,
+    cpu: 14,
+    cores: [14],
+    load: [0.1, 0.1, 0.1],
+    memUsed: 42,
+    memCache: 0,
+    memTotal: 100,
+    swapUsed: 0,
+    swapTotal: 0,
+    netRx: 300,
+    netTx: 30,
+    diskRead: 0,
+    diskWrite: 0,
+    temp: null,
+    gpus,
+  });
+
+  test("a `sys` event adds the busiest GPU to the history like the other columns", () => {
+    const next = withSample(history, sample(5000, [gpu(20.5), gpu(61.25)]), 10);
+    expect(next).toEqual({
+      t: [1000, 3000, 5000],
+      cpu: [10, 12, 14],
+      mem: [40, 41, 42],
+      netRx: [100, 200, 300],
+      netTx: [10, 20, 30],
+      diskRead: [0, 4096, 0],
+      diskWrite: [0, 8192, 0],
+      gpu: [0, 35, 61.25],
+    });
+    // The history it was given is left as it was.
+    expect(history.gpu).toEqual([0, 35]);
+  });
+
+  test("a sample without GPUs adds 0, and every column is capped alike", () => {
+    let next = history;
+    for (let i = 0; i < 4; i++) next = withSample(next, sample(5000 + i * 2000, []), 3);
+    expect(next.t).toEqual([7000, 9000, 11000]);
+    expect(next.gpu).toEqual([0, 0, 0]);
+    for (const column of Object.values(next)) expect(column).toHaveLength(3);
   });
 });

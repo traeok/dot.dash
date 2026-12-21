@@ -1,4 +1,5 @@
-import type { ContainerInfo } from "../../shared/types";
+import { busiestGpu } from "../../shared/gpu";
+import type { ContainerInfo, SeriesHistory, SystemSample } from "../../shared/types";
 
 /** Readings kept per container, as many as the server keeps. */
 export const CONTAINER_HISTORY = 150;
@@ -7,6 +8,20 @@ export function append(list: number[], value: number, cap: number): number[] {
   const next = list.length >= cap ? list.slice(list.length - cap + 1) : list.slice();
   next.push(value);
   return next;
+}
+
+/** A machine's history with the readings of one `sys` event appended, each column capped. */
+export function withSample(h: SeriesHistory, sample: SystemSample, cap: number): SeriesHistory {
+  return {
+    t: append(h.t, sample.t, cap),
+    cpu: append(h.cpu, sample.cpu, cap),
+    mem: append(h.mem, sample.memTotal > 0 ? (sample.memUsed / sample.memTotal) * 100 : 0, cap),
+    netRx: append(h.netRx, sample.netRx, cap),
+    netTx: append(h.netTx, sample.netTx, cap),
+    diskRead: append(h.diskRead, sample.diskRead, cap),
+    diskWrite: append(h.diskWrite, sample.diskWrite, cap),
+    gpu: append(h.gpu, busiestGpu(sample.gpus)?.usage ?? 0, cap),
+  };
 }
 
 /**

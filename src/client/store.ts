@@ -4,10 +4,9 @@ import type {
   ContainerInfo,
   DashState,
   MachineState,
-  SeriesHistory,
   StreamEvent,
 } from "../shared/types";
-import { append, withHistory } from "./lib/history";
+import { withHistory, withSample } from "./lib/history";
 import { resolveView } from "./lib/machines";
 
 export type Connection = "connecting" | "live" | "lost";
@@ -99,20 +98,7 @@ function apply(event: StreamEvent): void {
       patchMachine(event.id, (machine, dash) => {
         const cap = Math.ceil(dash.window / dash.interval);
         const { sample } = event;
-        const h = machine.history;
-        const history: SeriesHistory = {
-          t: append(h.t, sample.t, cap),
-          cpu: append(h.cpu, sample.cpu, cap),
-          mem: append(
-            h.mem,
-            sample.memTotal > 0 ? (sample.memUsed / sample.memTotal) * 100 : 0,
-            cap,
-          ),
-          netRx: append(h.netRx, sample.netRx, cap),
-          netTx: append(h.netTx, sample.netTx, cap),
-          diskRead: append(h.diskRead, sample.diskRead, cap),
-          diskWrite: append(h.diskWrite, sample.diskWrite, cap),
-        };
+        const history = withSample(machine.history, sample, cap);
         const name =
           machine.name === machine.id && event.info?.hostname ? event.info.hostname : machine.name;
         return {
