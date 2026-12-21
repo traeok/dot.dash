@@ -259,6 +259,12 @@ describe("parseConfig", () => {
     expect(() => parse(source)).toThrow("NAS_TOKEN");
   });
 
+  test("a layout may place the GPU tile, and only tiles that exist", () => {
+    const layout = "layout:\n  - { type: gpu, col: 1, row: 1, w: 4, h: 3 }\n";
+    expect(parse(layout).layout).toEqual([{ type: "gpu", col: 1, row: 1, w: 4, h: 3 }]);
+    expect(refusal(layout.replace("gpu", "vram"))).toContain("layout[0].type");
+  });
+
   test("unknown keys are refused rather than ignored", () => {
     expect(() => parse("titel: oops\n")).toThrow(ConfigError);
     expect(() => parse("containers:\n  portlinks: false\n")).toThrow(ConfigError);

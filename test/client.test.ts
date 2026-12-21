@@ -10,6 +10,7 @@ import {
   splitBytes,
 } from "../src/client/lib/format";
 import { CONTAINER_HISTORY, withHistory, withSample } from "../src/client/lib/history";
+import { defaultLayout, rowsFor, SMALL_SPANS } from "../src/client/lib/layout";
 import {
   ALL_MACHINES,
   fullestDisk,
@@ -32,6 +33,7 @@ import type {
   MachineState,
   SeriesHistory,
   SystemSample,
+  TileSpec,
 } from "../src/shared/types";
 
 describe("format", () => {
@@ -281,5 +283,57 @@ describe("machine history in the browser", () => {
     expect(next.t).toEqual([7000, 9000, 11000]);
     expect(next.gpu).toEqual([0, 0, 0]);
     for (const column of Object.values(next)) expect(column).toHaveLength(3);
+  });
+});
+
+describe("the default layout", () => {
+  // The designed arrangement as it was before there was a GPU tile, written out in full.
+  const designed = (last: "services" | "busiest"): TileSpec[] => [
+    { type: "cpu", col: 1, row: 1, w: 4, h: 3 },
+    { type: "memory", col: 5, row: 1, w: 3, h: 3 },
+    { type: "network", col: 8, row: 1, w: 3, h: 3 },
+    { type: "host", col: 11, row: 1, w: 2, h: 1 },
+    { type: "storage", col: 11, row: 2, w: 2, h: 2 },
+    { type: "containers", col: 1, row: 4, w: 8, h: 5 },
+    { type: last, col: 9, row: 4, w: 4, h: 5 },
+  ];
+
+  /** Every cell of the 12 by 8 grid each tile covers, refusing a cell covered twice. */
+  function cells(layout: TileSpec[]): Set<string> {
+    const taken = new Set<string>();
+    for (const tile of layout) {
+      for (let row = tile.row ?? 1; row < (tile.row ?? 1) + tile.h; row++) {
+        for (let col = tile.col ?? 1; col < (tile.col ?? 1) + tile.w; col++) {
+          const cell = `${col},${row}`;
+          if (taken.has(cell)) throw new Error(`${tile.type} overlaps at ${cell}`);
+          taken.add(cell);
+        }
+      }
+    }
+    return taken;
+  }
+
+  test("without a GPU is the designed one, unchanged", () => {
+    expect(defaultLayout(true, false)).toEqual(designed("services"));
+    expect(defaultLayout(false, false)).toEqual(designed("busiest"));
+  });
+
+  test("with a GPU, CPU and GPU share the CPU tile's place and the rest stays put", () => {
+    for (const hasServices of [true, false]) {
+      const layout = defaultLayout(hasServices, true);
+      // No two tiles overlap, and the grid is still exactly full.
+      expect(cells(layout).size).toBe(12 * 8);
+      expect(rowsFor(layout)).toBe(8);
+      const [, ...rest] = designed(hasServices ? "services" : "busiest");
+      expect(layout).toEqual([
+        { type: "cpu", col: 1, row: 1, w: 2, h: 3 },
+        { type: "gpu", col: 3, row: 1, w: 2, h: 3 },
+        ...rest,
+      ]);
+    }
+  });
+
+  test("the GPU tile folds down like the CPU tile", () => {
+    expect(SMALL_SPANS.gpu).toEqual(SMALL_SPANS.cpu);
   });
 });

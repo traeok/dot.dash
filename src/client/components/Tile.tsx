@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { TileSpec } from "../../shared/types";
 import { SMALL_SPANS } from "../lib/layout";
 
-export type Skin = "garnet" | "lagoon" | "cobalt" | "brass";
+export type Skin = "garnet" | "lagoon" | "cobalt" | "brass" | "amethyst";
 
 interface TileProps {
   spec: TileSpec;

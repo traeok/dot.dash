@@ -13,6 +13,7 @@ import { connect, useStore } from "./store";
 import { BusiestTile } from "./tiles/BusiestTile";
 import { ContainersTile } from "./tiles/ContainersTile";
 import { CpuTile } from "./tiles/CpuTile";
+import { GpuTile } from "./tiles/GpuTile";
 import { HostTile } from "./tiles/HostTile";
 import { MemoryTile } from "./tiles/MemoryTile";
 import { NetworkTile } from "./tiles/NetworkTile";
@@ -76,7 +77,8 @@ interface MachineGridProps {
 
 /** One machine in full, on the tile grid. */
 function MachineGrid({ dash, machine, window }: MachineGridProps) {
-  const layout = dash.layout ?? defaultLayout(dash.services.length > 0);
+  const hasGpu = (machine.sample?.gpus.length ?? 0) > 0;
+  const layout = dash.layout ?? defaultLayout(dash.services.length > 0, hasGpu);
   const rows = rowsFor(layout);
   const to = machine.history.t[machine.history.t.length - 1] ?? Date.now();
   const from = to - window;
@@ -123,6 +125,8 @@ function TileFor({ spec, order, machine, from, to, range }: TileForProps) {
   switch (spec.type) {
     case "cpu":
       return <CpuTile {...vitals} />;
+    case "gpu":
+      return <GpuTile {...vitals} />;
     case "memory":
       return <MemoryTile {...vitals} />;
     case "network":

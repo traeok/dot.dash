@@ -185,6 +185,7 @@ export interface ServiceState {
 
 export type TileType =
   | "cpu"
+  | "gpu"
   | "memory"
   | "network"
   | "storage"
