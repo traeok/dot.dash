@@ -63,6 +63,27 @@ describe("isIncompleteLink", () => {
     }
   });
 
+  // A scheme starts with a letter, so these are no address at all. A browser takes them for a
+  // path on the dashboard's own address.
+  test("so is a host and a port whose host could never be a scheme", () => {
+    for (const url of [
+      "192.168.1.20:8080",
+      "192.168.1.20:8080/web",
+      "192.168.1.20:8080?tab=1",
+      "192.168.1.20:8080#top",
+      "3dprinter:8080",
+      "[::1]:8080",
+      "[fe80::1]:8080/x",
+      "[FE80::1]:8080",
+      // Read the way a browser reads it.
+      " 192.168.1.20:8080 ",
+      "[::1]:8080\n",
+      "192.168.1.20:80\t80",
+    ]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, true]);
+    }
+  });
+
   test("it is read the way a browser reads it, without the spaces around it or the tabs in it", () => {
     for (const url of [" localhost:8080", "localhost:8080\n", "local\thost:8080", " http:host"]) {
       expect([url, isIncompleteLink(url)]).toEqual([url, true]);
@@ -93,7 +114,21 @@ describe("isIncompleteLink", () => {
   });
 
   test("a value that has no colon, or that is not an address at all, is left alone", () => {
-    for (const url of ["", "/grafana", "nas.lan", "localhost", "192.168.1.20:8080"]) {
+    for (const url of ["", "/grafana", "nas.lan", "localhost"]) {
+      expect([url, isIncompleteLink(url)]).toEqual([url, false]);
+    }
+  });
+
+  test("an IP address is left alone when it has no port, more than a port after it, or its http://", () => {
+    for (const url of [
+      "192.168.1.20",
+      "[::1]",
+      "192.168.1.20:8080x",
+      "192.168.1.20:8080:x",
+      "[::1]:8080x",
+      "http://192.168.1.20:8080",
+      "http://[::1]:8080/x",
+    ]) {
       expect([url, isIncompleteLink(url)]).toEqual([url, false]);
     }
   });
