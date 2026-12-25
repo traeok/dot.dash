@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { isUnsafeLink } from "../shared/links";
+import { isIncompleteLink, isUnsafeLink } from "../shared/links";
 import type { ContainerInfo, ContainerState, Health, PortMapping } from "../shared/types";
 import type { Config } from "./config";
 import type { DockerClient, DockerInspect, DockerListEntry, DockerStats } from "./docker";
@@ -269,7 +269,7 @@ export class ContainerCollector {
   }
 
   /**
-   * The `dotdash.url` label, unless following it would run script. Whoever starts a container
+   * The `dotdash.url` label, unless it would run script or go nowhere. Whoever starts a container
    * writes its labels, so this one is not trusted the way the config file is.
    */
   private labelLink(
@@ -277,12 +277,14 @@ export class ContainerCollector {
     url: string | undefined,
     item: Tracked | undefined,
   ): string | undefined {
-    if (url === undefined || !isUnsafeLink(url)) return url;
+    if (url === undefined || !(isUnsafeLink(url) || isIncompleteLink(url))) return url;
     if (item && !item.warnedLink) {
       item.warnedLink = true;
       log(
         "warn",
-        `Ignoring the dotdash.url label on ${name}: a link cannot be a javascript:, data: or vbscript: address`,
+        isUnsafeLink(url)
+          ? `Ignoring the dotdash.url label on ${name}: a link cannot be a javascript:, data: or vbscript: address`
+          : `Ignoring the dotdash.url label on ${name}: write the whole address, as in http://localhost:8080`,
       );
     }
     return undefined;

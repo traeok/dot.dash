@@ -70,21 +70,27 @@ const optionalText = z.string().trim().min(1).optional();
  */
 const webUrl = z.url({ protocol: /^https?$/, error: "use an http:// or https:// address" });
 
+/** The advice for a link that is not a whole address. */
+const wholeAddress = "write the whole address, as in http://localhost:8080";
+
 /**
  * An address that is only a link in the dashboard. Any scheme will do, bar those that run script.
  * `localhost:8080` has a scheme too, and is a link that goes nowhere: it is refused as a slip.
+ * So is a value that is no address at all, such as `192.168.1.20:8080`, with the same advice.
  */
 const linkUrl = z
-  .url()
+  .url({
+    // In place of Zod's "Invalid URL". A value that is not text keeps its own message.
+    error: (issue) => (issue.code === "invalid_format" ? wholeAddress : undefined),
+    // Stop there: the checks below would only say it again.
+    abort: true,
+  })
   .refine(
     (value) => !isUnsafeLink(value),
     "a link cannot be a javascript:, data: or vbscript: address",
   )
   // `javascript:1` reads like a host and a port as well. It has its message already.
-  .refine(
-    (value) => isUnsafeLink(value) || !isIncompleteLink(value),
-    "write the whole address, as in http://localhost:8080",
-  );
+  .refine((value) => isUnsafeLink(value) || !isIncompleteLink(value), wholeAddress);
 
 const passes = (schema: z.ZodType, value: unknown) => schema.safeParse(value).success;
 

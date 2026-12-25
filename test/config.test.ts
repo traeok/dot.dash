@@ -240,6 +240,29 @@ describe("parseConfig", () => {
     }
   });
 
+  // A scheme starts with a letter: `192.168.1.20:8080` does not parse as an address at all.
+  test("a link that is no address at all is refused with the same advice", () => {
+    const service = (url: string) =>
+      `services:\n  - name: App\n    url: ${JSON.stringify(url)}\n    tcp: nas.lan:445\n`;
+    const override = (url: string) =>
+      `containers:\n  overrides:\n    app:\n      url: ${JSON.stringify(url)}\n`;
+    const fix = "write the whole address, as in http://localhost:8080";
+
+    for (const url of ["192.168.1.20:8080", "[::1]:8080", "not an address"]) {
+      for (const [source, path] of [
+        [service(url), "services[0].url"],
+        [override(url), "containers.overrides.app.url"],
+      ] as const) {
+        const message = refusal(source);
+        expect([url, message]).toEqual([url, expect.stringContaining(path)]);
+        expect([url, message]).toEqual([url, expect.stringContaining(fix)]);
+        // Said once, and not with Zod's own message beside it.
+        expect([url, message.split(fix).length - 1]).toEqual([url, 1]);
+        expect([url, message.includes("Invalid URL")]).toEqual([url, false]);
+      }
+    }
+  });
+
   test("durations accept units and are kept within bounds", () => {
     const config = parse("sample:\n  interval: 500ms\n  history: 30m\n");
     expect(config.sample).toEqual({ interval: 1000, history: 1_800_000 });

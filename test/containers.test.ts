@@ -218,6 +218,80 @@ describe("ContainerCollector", () => {
     }
   });
 
+  test("a dotdash.url label written without its http:// is dropped, with one warning per container", async () => {
+    const incomplete = [
+      "localhost:8080",
+      "nas.lan:8080/path",
+      "http:nas.lan",
+      "https:/nas.lan",
+      "192.168.1.20:8080",
+      "3dprinter:8080/web",
+      "[::1]:8080",
+    ];
+    const kept = [
+      "https://app.example",
+      "http://nas.lan:8080/path",
+      "obsidian://open",
+      "/grafana",
+      "tel:5551234",
+    ];
+    const published = [{ IP: "0.0.0.0", PrivatePort: 80, PublicPort: 8080, Type: "tcp" }];
+    const entries = [
+      ...incomplete.map((url, i) =>
+        entry(`incomplete-${i}`, { Labels: { "dotdash.url": url }, Ports: published }),
+      ),
+      ...kept.map((url, i) => entry(`kept-${i}`, { Labels: { "dotdash.url": url } })),
+      entry("overridden", { Labels: { "dotdash.url": "localhost:8080" } }),
+      // Reads like a host and a port as well.
+      entry("unsafe", { Labels: { "dotdash.url": "javascript:1" } }),
+    ];
+    const { collector: c } = collector(
+      entries,
+      "containers:\n  overrides:\n    overridden:\n      url: https://app.example\n",
+    );
+    const fix = "write the whole address, as in http://localhost:8080";
+
+    const warnings: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((line) => void warnings.push(line));
+    try {
+      const urls = Object.fromEntries((await c.poll()).map((x) => [x.name, x.url]));
+      for (const [i, url] of incomplete.entries()) {
+        expect([url, urls[`incomplete-${i}`]]).toEqual([url, null]);
+      }
+      for (const [i, url] of kept.entries()) expect(urls[`kept-${i}`]).toBe(url);
+      expect(urls.overridden).toBe("https://app.example");
+      expect(urls.unsafe).toBeNull();
+
+      // The published port is still there to link to, as for a container with no label.
+      const polled = await c.poll();
+      for (const i of incomplete.keys()) {
+        expect(polled.find((x) => x.name === `incomplete-${i}`)?.ports).toEqual([
+          { host: 8080, container: 80, proto: "tcp" },
+        ]);
+      }
+      await c.poll();
+
+      // Said once for each container, with the advice the config file gives, not on every poll,
+      // and never for the one the config overrides.
+      expect(warnings).toHaveLength(incomplete.length + 1);
+      for (const i of incomplete.keys()) {
+        const said = warnings.filter((line) => line.includes(`on incomplete-${i}:`));
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain(fix);
+      }
+      expect(warnings.some((line) => line.includes("overridden"))).toBe(false);
+      expect(warnings.every((line) => line.includes("dotdash.url"))).toBe(true);
+
+      // A link that would run script keeps its own warning, without the advice.
+      const unsafe = warnings.filter((line) => line.includes("on unsafe:"));
+      expect(unsafe).toHaveLength(1);
+      expect(unsafe[0]).toContain("a link cannot be a javascript:, data: or vbscript: address");
+      expect(unsafe[0]).not.toContain(fix);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test("a container is inspected again only when its state changes", async () => {
     const entries = [entry("app")];
     const { collector: c, calls } = collector(entries, "");

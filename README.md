@@ -159,7 +159,7 @@ services:
 | Label           | What it does                                                                           |
 | --------------- | -------------------------------------------------------------------------------------- |
 | `dotdash.name`  | Display name                                                                           |
-| `dotdash.url`   | Where "open" goes                                                                      |
+| `dotdash.url`   | Where "open" goes: a whole address with its `http://` or `https://`                    |
 | `dotdash.icon`  | `di:<name>` from [dashboard-icons][di], an https address, or a file in `config/icons/` |
 | `dotdash.group` | Group name                                                                             |
 | `dotdash.hide`  | `"true"` leaves the container off the dashboard                                        |
