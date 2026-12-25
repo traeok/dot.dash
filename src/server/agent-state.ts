@@ -87,6 +87,18 @@ const agentState = z.object({
       diskRead: number,
       diskWrite: number,
       temp: maybeNumber,
+      // GPUs came later. A dot.dash from before then sends none, which reads as no GPU.
+      gpus: z
+        .array(
+          z.object({
+            name: maybeText,
+            usage: number,
+            memUsed: maybeNumber,
+            memTotal: maybeNumber,
+            temp: maybeNumber,
+          }),
+        )
+        .default(() => []),
     })
     .nullable(),
   fs: z.array(

@@ -1,9 +1,18 @@
 import type { TileSpec, TileType } from "../../shared/types";
 
-/** The designed desktop arrangement on the 12 by 8 grid. */
-export function defaultLayout(hasServices: boolean): TileSpec[] {
+/**
+ * The designed desktop arrangement on the 12 by 8 grid. On a machine with a GPU, the GPU
+ * tile takes the right half of the CPU tile's place.
+ */
+export function defaultLayout(hasServices: boolean, hasGpu: boolean): TileSpec[] {
+  const cpu: TileSpec[] = hasGpu
+    ? [
+        { type: "cpu", col: 1, row: 1, w: 2, h: 3 },
+        { type: "gpu", col: 3, row: 1, w: 2, h: 3 },
+      ]
+    : [{ type: "cpu", col: 1, row: 1, w: 4, h: 3 }];
   return [
-    { type: "cpu", col: 1, row: 1, w: 4, h: 3 },
+    ...cpu,
     { type: "memory", col: 5, row: 1, w: 3, h: 3 },
     { type: "network", col: 8, row: 1, w: 3, h: 3 },
     { type: "host", col: 11, row: 1, w: 2, h: 1 },
@@ -16,6 +25,7 @@ export function defaultLayout(hasServices: boolean): TileSpec[] {
 /** Spans on the 6-column tablet grid (m) and the 2-column phone grid (s). */
 export const SMALL_SPANS: Record<TileType, { mw: number; mh: number; sw: number; sh: number }> = {
   cpu: { mw: 3, mh: 3, sw: 2, sh: 3 },
+  gpu: { mw: 3, mh: 3, sw: 2, sh: 3 },
   memory: { mw: 3, mh: 3, sw: 2, sh: 3 },
   network: { mw: 3, mh: 3, sw: 2, sh: 3 },
   host: { mw: 3, mh: 1, sw: 2, sh: 1 },

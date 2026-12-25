@@ -13,9 +13,9 @@ It is built to sit behind `tailscale serve`, so the dashboard for a machine
 lives at that machine's own address, `https://server.your-tailnet.ts.net`, and
 only people on your tailnet can reach it.
 
-- **Vitals** for CPU (with per-core load and temperature), memory, network and
-  disks, read straight from the system every two seconds and kept for an hour,
-  with a crosshair on every chart
+- **Vitals** for CPU (with per-core load and temperature), GPU, memory, network
+  and disks, read straight from the system every two seconds and kept for an
+  hour, with a crosshair on every chart
 - **Containers** with state, health, CPU, memory and network, a sparkline each,
   and one-click open, restart, stop and start; click one for details and live logs
 - **Services** checked over HTTP or TCP on their own schedule, each with its
@@ -89,6 +89,7 @@ remove it, run `launchctl bootout gui/$(id -u)/dev.dotdash` and delete the files
 Memory in use is counted the way Activity Monitor counts it. macOS has no public
 way to read the CPU temperature, so it is shown only when
 [macmon](https://github.com/vladkens/macmon) is installed (`brew install macmon`).
+How busy the GPU is comes from macmon too, so without it no GPU is shown.
 A container's memory limit is that of the virtual machine unless it has its own.
 
 ### Keeping the dashboard in Docker
@@ -465,6 +466,18 @@ that fills the window exactly. Rearrange or resize them under `layout` in the
 config file; the example lists the default arrangement. This is the view of one
 machine; the view of all of them arranges itself. When no services are
 configured, their place is taken by a tile ranking the busiest containers.
+
+On a machine with a GPU, a GPU tile appears by itself beside the CPU tile, the
+two sharing the CPU tile's place; with several GPUs it follows the busiest and
+has a bar for each. A layout of your own can place it as type `gpu`, and on a
+machine without one it says no GPU was found.
+
+AMD GPUs are read through `/sys`, NVIDIA GPUs through `nvidia-smi`, and Apple
+Silicon through macmon. In a container, `nvidia-smi` is only there when the
+[NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit)
+gives the container the GPU. Intel GPUs on Linux are not read, nor is a Mac's
+GPU without macmon, and Docker does not say how much of a GPU each container
+uses.
 
 ## License
 

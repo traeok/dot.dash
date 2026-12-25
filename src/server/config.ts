@@ -163,6 +163,7 @@ const OverrideSchema = z.strictObject({
 
 const TILE_TYPES = [
   "cpu",
+  "gpu",
   "memory",
   "network",
   "storage",

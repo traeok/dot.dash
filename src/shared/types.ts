@@ -86,6 +86,19 @@ export interface FsUsage {
   avail: number;
 }
 
+/** One GPU's reading. */
+export interface GpuReading {
+  /** What the system calls it, when it says: a model name, or only the maker. */
+  name: string | null;
+  /** 0 to 100. */
+  usage: number;
+  /** Bytes. */
+  memUsed: number | null;
+  memTotal: number | null;
+  /** Degrees Celsius. */
+  temp: number | null;
+}
+
 export interface SystemSample {
   t: number;
   /** 0 to 100 across every core. */
@@ -104,6 +117,8 @@ export interface SystemSample {
   diskWrite: number;
   /** Degrees Celsius. */
   temp: number | null;
+  /** Every GPU that could be read; empty when there is none. */
+  gpus: GpuReading[];
 }
 
 /** Column-oriented history, one entry per sample, oldest first. */
@@ -115,6 +130,8 @@ export interface SeriesHistory {
   netTx: number[];
   diskRead: number[];
   diskWrite: number[];
+  /** The busiest GPU's usage, 0 for a sample without one. */
+  gpu: number[];
 }
 
 export interface DockerStatus {
@@ -168,6 +185,7 @@ export interface ServiceState {
 
 export type TileType =
   | "cpu"
+  | "gpu"
   | "memory"
   | "network"
   | "storage"

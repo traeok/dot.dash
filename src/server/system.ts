@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, statfs } from "node:fs/promises";
 import { arch, hostname, release } from "node:os";
-import type { FsUsage, MachineInfo, SystemSample } from "../shared/types";
+import type { FsUsage, GpuReading, MachineInfo, SystemSample } from "../shared/types";
 
 /** Reads one machine's vitals. There is one implementation per operating system. */
 export interface VitalsReader {
@@ -163,20 +163,147 @@ async function readOr(path: string, fallback: string): Promise<string> {
   }
 }
 
+const MiB = 1024 * 1024;
+
+/** A number as nvidia-smi prints it, or null for anything else: `[N/A]`, `[Not Supported]`, nothing. */
+function smiNumber(text: string | undefined): number | null {
+  return text !== undefined && /^-?\d+(\.\d+)?$/.test(text) ? Number(text) : null;
+}
+
+/**
+ * Parses one line of `nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,
+ * memory.total,temperature.gpu --format=csv,noheader,nounits`: one GPU, memory in MiB.
+ * A field that is not a number is unknown; a line without a usage is no reading at all.
+ */
+export function parseNvidiaSmi(line: string): { index: number; reading: GpuReading } | null {
+  const fields = line.split(",").map((field) => field.trim());
+  if (fields.length < 6) return null;
+  // The name is the one field that could hold a comma, so the numbers are counted from the right.
+  const index = smiNumber(fields[0]);
+  const [usage, memUsed, memTotal, temp] = fields.slice(-4).map(smiNumber);
+  if (index === null || usage === null || usage === undefined) return null;
+  const name = fields.slice(1, -4).join(", ");
+  return {
+    index,
+    reading: {
+      name: name && !/^\[.*\]$/.test(name) ? name : null,
+      usage: Math.min(100, Math.max(0, usage)),
+      memUsed: memUsed == null ? null : memUsed * MiB,
+      memTotal: memTotal == null ? null : memTotal * MiB,
+      temp: temp ?? null,
+    },
+  };
+}
+
+/**
+ * NVIDIA GPUs, through `nvidia-smi` when it is on the PATH. One child process is kept
+ * running, printing every GPU every two seconds, and started again at most once a minute
+ * if it dies. Without it, there is nothing to read and nothing is started.
+ */
+export class NvidiaSmi {
+  private child: ReturnType<typeof Bun.spawn> | null = null;
+  private latest = new Map<number, { reading: GpuReading; at: number }>();
+  private startedAt = 0;
+  private stopped = false;
+
+  constructor(private readonly find: () => string | null = () => Bun.which("nvidia-smi")) {}
+
+  /** The latest reading of every GPU, in nvidia-smi's order. */
+  read(now = Date.now()): GpuReading[] {
+    if (!this.child && !this.stopped && now - this.startedAt >= 60_000) this.start(now);
+    const fresh: [number, GpuReading][] = [];
+    for (const [index, entry] of this.latest) {
+      // A reading that has gone stale is worse than none.
+      if (now - entry.at < 10_000) fresh.push([index, entry.reading]);
+      else this.latest.delete(index);
+    }
+    return fresh.sort(([a], [b]) => a - b).map(([, reading]) => reading);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.child?.kill();
+    this.child = null;
+  }
+
+  private start(now: number): void {
+    this.startedAt = now;
+    const path = this.find();
+    if (!path) return;
+    try {
+      const child = Bun.spawn(
+        [
+          path,
+          "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+          "--format=csv,noheader,nounits",
+          "-l",
+          "2",
+        ],
+        { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+      );
+      this.child = child;
+      void this.follow(child.stdout).finally(() => {
+        child.kill();
+        if (this.child === child) this.child = null;
+      });
+    } catch {
+      // Not runnable; try again in a minute.
+    }
+  }
+
+  private async follow(stdout: ReadableStream<Uint8Array>): Promise<void> {
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for await (const chunk of stdout) {
+        buffer += decoder.decode(chunk, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const parsed = parseNvidiaSmi(line);
+          if (parsed) this.latest.set(parsed.index, { reading: parsed.reading, at: Date.now() });
+        }
+      }
+    } catch {
+      // The child went away mid-read.
+    }
+  }
+}
+
+const GPU_VENDORS: Record<string, string> = {
+  "0x1002": "AMD",
+  "0x8086": "Intel",
+  "0x10de": "NVIDIA",
+};
+const NVIDIA = "0x10de";
+
+/** A GPU under /sys/class/drm whose driver says how busy it is, and where to read the rest. */
+interface DrmCard {
+  vendor: string;
+  name: string | null;
+  usage: string;
+  vram: { used: string; total: string } | null;
+  temp: string | null;
+}
+
 export class LinuxSystemReader implements VitalsReader {
   private prevCpu: { all: CpuTimes; cores: CpuTimes[] } | null = null;
   private prevNet: { rx: number; tx: number; at: number } | null = null;
   private prevDisk: { read: number; write: number; at: number } | null = null;
   private tempPath: string | null | undefined;
+  private gpuCards: Promise<DrmCard[]> | undefined;
   private physical: Set<string> | null = null;
   private physicalAt = 0;
 
   constructor(
     private readonly root = "",
     private readonly mounts?: string[],
+    private readonly nvidia: Pick<NvidiaSmi, "read" | "stop"> = new NvidiaSmi(),
   ) {}
 
-  stop(): void {}
+  stop(): void {
+    this.nvidia.stop();
+  }
 
   /** Path inside the host root, falling back to the plain path if the root lacks it. */
   private path(p: string): string {
@@ -261,6 +388,94 @@ export class LinuxSystemReader implements VitalsReader {
     return existsSync(zone) ? zone : null;
   }
 
+  /**
+   * Cards whose driver offers `gpu_busy_percent` (amdgpu does), looked for once. Connectors
+   * such as card0-DP-1 are not cards, and a card without the file cannot be read this way.
+   */
+  private async findGpuCards(): Promise<DrmCard[]> {
+    const base = this.path("/sys/class/drm");
+    const cards: DrmCard[] = [];
+    let entries: string[];
+    try {
+      entries = (await readdir(base)).filter((entry) => /^card\d+$/.test(entry));
+    } catch {
+      return cards;
+    }
+    entries.sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+    for (const entry of entries) {
+      const device = `${base}/${entry}/device`;
+      const usage = `${device}/gpu_busy_percent`;
+      if (!Number.isFinite(Number.parseInt(await readOr(usage, ""), 10))) continue;
+      const vendor = (await readOr(`${device}/vendor`, "")).trim().toLowerCase();
+      const used = `${device}/mem_info_vram_used`;
+      const total = `${device}/mem_info_vram_total`;
+      let temp: string | null = null;
+      try {
+        for (const dir of (await readdir(`${device}/hwmon`)).sort()) {
+          const input = `${device}/hwmon/${dir}/temp1_input`;
+          if (/^hwmon\d+$/.test(dir) && existsSync(input)) {
+            temp = input;
+            break;
+          }
+        }
+      } catch {
+        // No hwmon for this card.
+      }
+      cards.push({
+        vendor,
+        name: GPU_VENDORS[vendor] ?? null,
+        usage,
+        vram: existsSync(used) && existsSync(total) ? { used, total } : null,
+        temp,
+      });
+    }
+    return cards;
+  }
+
+  private async drmGpus(): Promise<{ vendor: string; reading: GpuReading }[]> {
+    this.gpuCards ??= this.findGpuCards();
+    const readings = await Promise.all(
+      (await this.gpuCards).map(async (card) => {
+        const [usage, used, total, temp] = await Promise.all([
+          readOr(card.usage, ""),
+          card.vram ? readOr(card.vram.used, "") : "",
+          card.vram ? readOr(card.vram.total, "") : "",
+          card.temp ? readOr(card.temp, "") : "",
+        ]);
+        const busy = Number.parseInt(usage, 10);
+        if (!Number.isFinite(busy)) return null;
+        const memUsed = Number.parseInt(used, 10);
+        const memTotal = Number.parseInt(total, 10);
+        const memory = Number.isFinite(memUsed) && Number.isFinite(memTotal);
+        const milli = Number.parseInt(temp, 10);
+        return {
+          vendor: card.vendor,
+          reading: {
+            name: card.name,
+            usage: Math.min(100, Math.max(0, busy)),
+            memUsed: memory ? memUsed : null,
+            memTotal: memory ? memTotal : null,
+            temp: Number.isFinite(milli) && milli > 0 ? Math.round(milli / 100) / 10 : null,
+          },
+        };
+      }),
+    );
+    return readings.filter((card) => card !== null);
+  }
+
+  /**
+   * Every GPU that can be read: those under /sys that say how busy they are, and NVIDIA's
+   * through nvidia-smi. An NVIDIA card both report is counted once, as nvidia-smi sees it.
+   */
+  async gpus(now = Date.now()): Promise<GpuReading[]> {
+    const nvidia = this.nvidia.read(now);
+    const drm = await this.drmGpus();
+    return [
+      ...drm.filter((card) => nvidia.length === 0 || card.vendor !== NVIDIA).map((c) => c.reading),
+      ...nvidia,
+    ];
+  }
+
   private async temperature(): Promise<number | null> {
     if (this.tempPath === undefined) this.tempPath = await this.findTempSensor();
     if (!this.tempPath) return null;
@@ -270,13 +485,14 @@ export class LinuxSystemReader implements VitalsReader {
   }
 
   async sample(): Promise<SystemSample> {
-    const [stat, meminfo, loadavg, netdev, diskstats, temp] = await Promise.all([
+    const [stat, meminfo, loadavg, netdev, diskstats, temp, gpus] = await Promise.all([
       read("/proc/stat"),
       read("/proc/meminfo"),
       read("/proc/loadavg"),
       readOr("/proc/net/dev", ""),
       readOr("/proc/diskstats", ""),
       this.temperature(),
+      this.gpus(),
     ]);
     const now = Date.now();
 
@@ -330,6 +546,7 @@ export class LinuxSystemReader implements VitalsReader {
       diskRead,
       diskWrite,
       temp,
+      gpus,
     };
   }
 

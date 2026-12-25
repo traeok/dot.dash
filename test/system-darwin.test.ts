@@ -8,6 +8,7 @@ import {
   parseHardwarePorts,
   parseIoregDisks,
   parseMacMounts,
+  parseMacmonGpu,
   parseNetstatIbn,
   parseSwapUsage,
   parseVmStat,
@@ -178,6 +179,88 @@ describe("MacmonTemp", () => {
       temp.stop();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// What `macmon pipe` prints, one JSON object per line. The current keys are in macmon's README,
+// "Output format", https://github.com/vladkens/macmon#output-format: `gpu_active_ratio` (0 to 1),
+// `gpu_scaled_ratio`, `gpu_freq_mhz`, and `temp.gpu_temp_avg`, which is null without a reading.
+// The values below are the README's, the line trimmed to the keys that matter here. Before
+// v0.8.0 there was no `gpu_active_ratio`, only `gpu_usage: [MHz, ratio]`: see the README as it
+// was at v0.7.2, https://github.com/vladkens/macmon/blob/v0.7.2/readme.md ("Output"), and the v0.8.0
+// entry in https://github.com/vladkens/macmon/blob/main/changelog.md. Later releases still print
+// `gpu_usage` as an alias of frequency and `gpu_scaled_ratio`:
+// https://github.com/vladkens/macmon/blob/main/src/app/main.rs (JsonMetrics).
+const MACMON_NOW =
+  '{"temp":{"cpu_temp_avg":43.73614,"gpu_temp_avg":36.95167},"gpu_freq_mhz":461,"gpu_scaled_ratio":0.021498,"gpu_active_ratio":0.09,"gpu_usage":[461,0.021498]}';
+const MACMON_V07 =
+  '{"temp":{"cpu_temp_avg":43.73614,"gpu_temp_avg":36.95167},"gpu_usage":[461,0.021497859]}';
+
+describe("parseMacmonGpu", () => {
+  test("takes the active ratio as the usage, and the GPU's temperature", () => {
+    expect(parseMacmonGpu(MACMON_NOW)).toEqual({
+      name: null,
+      usage: 9,
+      memUsed: null,
+      memTotal: null,
+      temp: 37,
+    });
+  });
+
+  test("falls back to the ratio of an older macmon's gpu_usage", () => {
+    expect(parseMacmonGpu(MACMON_V07)?.usage).toBe(2.1);
+  });
+
+  test("a temperature that cannot be read is none", () => {
+    const line = MACMON_NOW.replace('"gpu_temp_avg":36.95167', '"gpu_temp_avg":null');
+    expect(parseMacmonGpu(line)?.temp).toBeNull();
+  });
+
+  test("a line without GPU keys, or that is not JSON, has no GPU", () => {
+    expect(parseMacmonGpu('{"temp":{"cpu_temp_avg":43.73614,"gpu_temp_avg":36.9}}')).toBeNull();
+    expect(parseMacmonGpu("not json")).toBeNull();
+    expect(parseMacmonGpu("null")).toBeNull();
+  });
+});
+
+describe("the GPU from macmon", () => {
+  async function running(line: string, check: (temp: MacmonTemp) => void): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "dotdash-macmon-"));
+    const fake = join(dir, "macmon");
+    writeFileSync(fake, `#!/bin/sh\necho '${line}'\nexec sleep 30\n`);
+    chmodSync(fake, 0o755);
+    const temp = new MacmonTemp(() => fake);
+    try {
+      temp.read();
+      for (let i = 0; i < 100 && temp.read() === null; i++) await Bun.sleep(20);
+      check(temp);
+    } finally {
+      temp.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("comes from the same macmon as the temperature, and is forgotten once stale", async () => {
+    await running(MACMON_NOW, (temp) => {
+      expect(temp.read()).toBe(43.7);
+      expect(temp.gpus()).toEqual([
+        { name: null, usage: 9, memUsed: null, memTotal: null, temp: 37 },
+      ]);
+      expect(temp.gpus(Date.now() + 20_000)).toEqual([]);
+    });
+  });
+
+  test("is none when macmon's line has no GPU keys", async () => {
+    await running('{"temp":{"cpu_temp_avg":43.73614,"gpu_temp_avg":36.9}}', (temp) => {
+      expect(temp.read()).toBe(43.7);
+      expect(temp.gpus()).toEqual([]);
+    });
+  });
+
+  test("is none without macmon", () => {
+    const temp = new MacmonTemp(() => null);
+    temp.read();
+    expect(temp.gpus()).toEqual([]);
   });
 });
 

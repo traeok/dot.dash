@@ -1,3 +1,4 @@
+import { busiestGpu } from "../shared/gpu";
 import type {
   ContainerAction,
   ContainerInfo,
@@ -38,7 +39,7 @@ export interface Viewer {
 }
 
 function emptyHistory(): SeriesHistory {
-  return { t: [], cpu: [], mem: [], netRx: [], netTx: [], diskRead: [], diskWrite: [] };
+  return { t: [], cpu: [], mem: [], netRx: [], netTx: [], diskRead: [], diskWrite: [], gpu: [] };
 }
 
 /**
@@ -172,6 +173,7 @@ export class Hub {
       pushCapped(h.netTx, Math.round(sample.netTx), cap);
       pushCapped(h.diskRead, Math.round(sample.diskRead), cap);
       pushCapped(h.diskWrite, Math.round(sample.diskWrite), cap);
+      pushCapped(h.gpu, round(busiestGpu(sample.gpus)?.usage ?? 0), cap);
       this.broadcast({ type: "sys", id, info: state.info, sample, fs: state.fs });
       return;
     }
